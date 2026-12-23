@@ -8,17 +8,23 @@
 
 import {
   T3nClient,
+  setNodeUrl,
   loadWasmComponent,
   createEmailOtpAuthInput,
   resolveTrustAnchor,
   setEnvironment,
-  getNodeUrl,
   getContractVersion,
 } from "@terminal3/t3n-sdk";
 
 const ENV = import.meta.env.VITE_T3N_ENV || "testnet";
 export const CONTRACT = import.meta.env.VITE_VEIL_CONTRACT || "";
 const SPONSOR = import.meta.env.VITE_SPONSOR_URL || "";
+// Terminal 3's node only accepts browser requests from terminal3.io, so the
+// app reaches it through a same-origin path that Vercel forwards (see
+// web/vercel.json). The proxy only ever relays ciphertext: the session is
+// encrypted to the enclave, and the trust manifest and TDX attestation are
+// still verified here, in the browser, against keys pinned in the SDK.
+const NODE = import.meta.env.VITE_T3N_NODE || `${location.origin}/t3n`;
 
 let client = null;
 let version = null;
@@ -34,8 +40,10 @@ export const myDid = () => did;
  */
 export async function signIn(email, askCode) {
   setEnvironment(ENV);
+  setNodeUrl(NODE);
   const c = new T3nClient({
-    trustAnchor: await resolveTrustAnchor(ENV),
+    baseUrl: NODE,
+    trustAnchor: await resolveTrustAnchor(ENV, { baseUrl: NODE }),
     wasmComponent: await loadWasmComponent(),
   });
   await c.handshake();
@@ -44,7 +52,7 @@ export async function signIn(email, askCode) {
   );
   did = typeof result === "string" ? result : result?.value;
   client = c;
-  version = await getContractVersion(getNodeUrl(), CONTRACT);
+  version = await getContractVersion(NODE, CONTRACT);
   return did;
 }
 
