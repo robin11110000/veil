@@ -6,6 +6,8 @@ Veil is a dating app where your profile, your likes and your conversations live 
 Built for the [Terminal 3 Build+Scale Agent Micro Grant](https://dorahacks.io/hackathon/t3-build-scale-grant/detail).
 
 > **Demo video:** _add link_ · **Live app:** https://veil-tan-sigma.vercel.app · **Traction report:** [`docs/traction.md`](docs/traction.md)
+>
+> **Deployed contract (T3N testnet):** `z:4b93b817060326dcb009c8d1fe142d33d70f01ea:veil` v0.1.0
 
 ## Why
 
