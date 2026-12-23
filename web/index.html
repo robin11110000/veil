@@ -2,23 +2,42 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Veil: a dating app whose data lives in a hardware enclave. One-sided likes are never revealed, not even to us." />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#faf7f2" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Veil" />
+    <meta name="description" content="Veil: dating, sealed. Your profile, likes and chats live in a hardware enclave. One-sided likes are never revealed, not even to us." />
     <title>Veil · dating, sealed</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23c2410c'/><path d='M9 12 16 23 23 12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="#" data-go="discover"><span class="mark">V</span>Veil</a>
-      <nav id="nav" hidden>
-        <button data-go="discover">Discover</button>
-        <button data-go="matches">Matches</button>
-        <button data-go="profile">Profile</button>
-        <button data-go="privacy">Privacy</button>
+    <div id="shell">
+      <header id="top">
+        <span class="brand"><span class="mark" aria-hidden="true"></span>Veil</span>
+        <span id="top-title"></span>
+        <span id="top-action"></span>
+      </header>
+      <main id="app"><p class="loading">Opening Veil…</p></main>
+      <nav id="tabs" hidden aria-label="Main">
+        <button data-go="discover" aria-label="Discover">
+          <svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 3v0"/></svg><span>Discover</span>
+        </button>
+        <button data-go="matches" aria-label="Matches">
+          <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Matches</span>
+        </button>
+        <button data-go="profile" aria-label="Profile">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span>Profile</span>
+        </button>
+        <button data-go="privacy" aria-label="Privacy">
+          <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg><span>Privacy</span>
+        </button>
       </nav>
-    </header>
-    <main id="app"><p class="loading">Opening Veil…</p></main>
+    </div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="./src/main.js"></script>
   </body>

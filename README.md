@@ -12,8 +12,9 @@ Built for the [Terminal 3 Build+Scale Agent Micro Grant](https://dorahacks.io/ha
 ## Why
 
 Dating apps hold some of the most sensitive data people ever hand over: sexual orientation, religion, politics,
-drug use, precise location, private messages, and who they find attractive. Before building Veil we took apart
-the public Android build of a market-leading dating app. These are some of the things it ships with:
+drug use, precise location, private messages, and who they find attractive. Before building Veil we decompiled the
+public Android build of Hinge (10.16.0). The full findings, and the design decision each one led to, are in
+[`docs/teardown.md`](docs/teardown.md). Highlights:
 
 - **Precise GPS location** (fine and coarse), plus location attached to individual photos.
 - **Ad and attribution trackers**: AppsFlyer, Adjust, Firebase Analytics, Google's advertising ID and the Android
@@ -27,7 +28,25 @@ the public Android build of a market-leading dating app. These are some of the t
 - **No end-to-end encryption** for chat. The user's data export leaves out messages they received.
 - A **"who liked you"** list, which means the service necessarily holds, and can monetise, every one-sided like.
 
-None of this is unusual for the industry, and that's the problem. Veil is a working alternative.
+None of this is unusual for the industry, and that's the problem. Veil is a safer take on the same
+experience: a phone app with photo-and-prompt profiles, likes on a specific photo or answer, matches, chat and
+dealbreaker filters, where the sensitive parts are sealed in a hardware enclave.
+
+## The app
+
+Veil is a phone-first web app (installable from the browser: *Add to Home Screen*). Open
+https://veil-tan-sigma.vercel.app on your phone.
+
+- **Sign up in a minute:** email code, name, birthday (sealed), gender, who you're open to (sealed), city, 1-6
+  photos, up to 3 prompts, optional details.
+- **Details you control:** height, work, school, hometown, what you're looking for, religion, politics,
+  drinking, smoking, children, family plans. Each is **hidden by default**; tap *Show* to put it on your profile.
+- **Discover:** one person at a time, photos interleaved with prompt answers. Tap ♥ on the exact photo or
+  answer you like and add a comment, or tap ✕ to skip.
+- **Private filters:** age, who you're open to, and dealbreakers on any detail, matched inside the enclave.
+  People who left a detail blank still show up, so nobody is pushed to disclose.
+- **Matches and chat:** see what they liked about you, message, unmatch (deletes the chat for both), report.
+- **Privacy tab:** exactly what is stored, shown, sealed and never collected; your DID; delete everything.
 
 ## What Veil does differently
 
@@ -36,6 +55,8 @@ None of this is unusual for the industry, and that's the problem. Veil is a work
 | Where data lives | Company databases, readable by staff, vendors and anyone who breaches them | T3N maps that only the Veil contract can read or write, inside Intel TDX enclaves |
 | One-sided likes | Stored and shown in a paid "liked you" list | Never revealed to anyone, including Veil. There is no function that returns them |
 | Birth date, orientation, preferences | Stored, often analysed and shared | Used only for matching. No function returns them to anyone but their owner |
+| Religion, politics, family plans… | Stored server-side even when "hidden" | Hidden by default; hidden answers never leave the enclave |
+| Dealbreaker filters | Stored server-side, including ethnicity filters | Evaluated inside the enclave, never returned. No ethnicity filter exists |
 | Location | Continuous GPS | You type a city. Photos are re-encoded on your device, so their GPS tags never leave it |
 | Trackers | Several ad, attribution and analytics SDKs | None |
 | Chat | Readable by the operator | Readable only by the two matched people |
@@ -70,9 +91,9 @@ Each of these promises is a unit test in [`contract/tests/logic.rs`](contract/te
 
 | Function | Input | What it does |
 |---|---|---|
-| `save_profile` | profile JSON | Create or replace your profile (18+, 1–6 photos, up to 3 prompts) |
+| `save_profile` | profile JSON | Create or replace your profile (18+, 1–6 photos, up to 3 prompts, optional `vitals`, `show`, `dealbreakers`) |
 | `my_profile` | none | Your full profile, including the sealed fields |
-| `feed` | none | Up to 10 people you're both open to, with only their public fields |
+| `feed` | none | Up to 10 people you're both open to who pass both people's dealbreakers, with only their public fields and shown details |
 | `like` | `{ to, target: { kind: "photo"\|"prompt", index, note } }` | Like one photo or prompt. Matches only if they already liked you |
 | `pass` | `{ to }` | Hide someone from your feed |
 | `matches` | none | Your matches, what they liked about you, and the last message |

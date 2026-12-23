@@ -30,7 +30,10 @@ let client = null;
 let version = null;
 let did = null;
 
-export const configured = () => /^z:[0-9a-f]+:veil$/i.test(CONTRACT);
+const MOCK = import.meta.env.DEV && new URLSearchParams(location.search).has("mock");
+const mock = MOCK ? await import("./mock.js") : null;
+
+export const configured = () => MOCK || /^z:[0-9a-f]+:veil$/i.test(CONTRACT);
 export const myDid = () => did;
 
 /**
@@ -39,6 +42,11 @@ export const myDid = () => did;
  * the person typed.
  */
 export async function signIn(email, askCode) {
+  if (MOCK) {
+    await askCode();
+    did = "did:t3n:mock";
+    return did;
+  }
   setEnvironment(ENV);
   setNodeUrl(NODE);
   const c = new T3nClient({
@@ -83,6 +91,7 @@ export async function balance() {
 
 /** Call one contract function. Contract refusals come back as Error messages. */
 export async function call(fn, input = {}) {
+  if (MOCK) return mock.call(fn, input);
   if (!client) throw new Error("sign in first");
   try {
     return await client.executeAndDecode({
