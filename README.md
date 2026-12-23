@@ -5,7 +5,7 @@ Veil is a dating app where your profile, your likes and your conversations live 
 
 Built for the [Terminal 3 Build+Scale Agent Micro Grant](https://dorahacks.io/hackathon/t3-build-scale-grant/detail).
 
-> **Demo video:** _add link_ · **Live app:** _add GitHub Pages link_ · **Traction report:** [`docs/traction.md`](docs/traction.md)
+> **Demo video:** _add link_ · **Live app:** https://veil-tan-sigma.vercel.app · **Traction report:** [`docs/traction.md`](docs/traction.md)
 
 ## Why
 
@@ -112,7 +112,7 @@ only ever receives a DID. Set `VITE_SPONSOR_URL` in `web/.env` to use it.
 
 ### Publish
 
-`.github/workflows/pages.yml` builds `web/` and publishes it to GitHub Pages. Set the repository variable
+Veil is hosted on Vercel (project root `web`, Vite preset; set `VITE_VEIL_CONTRACT` in the Vercel project's environment variables). Alternatively, `.github/workflows/pages.yml` builds `web/` and publishes it to GitHub Pages. Set the repository variable
 `VITE_VEIL_CONTRACT` (and optionally `VITE_SPONSOR_URL`), then enable Pages with source "GitHub Actions".
 
 ### Traction report
