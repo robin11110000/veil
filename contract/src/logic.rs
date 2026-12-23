@@ -220,7 +220,9 @@ fn list_remove(s: &mut dyn Store, map: &str, key: &str, id: &str) -> R<()> {
     let mut ids = list(s, map, key)?;
     let before = ids.len();
     ids.retain(|x| x != id);
-    if ids.len() != before {
+    if ids.is_empty() {
+        s.delete(map, key.as_bytes())?;
+    } else if ids.len() != before {
         save(s, map, key, &ids)?;
     }
     Ok(())
@@ -393,7 +395,9 @@ fn remove_match_entry(s: &mut dyn Store, owner: &str, with: &str) -> R<bool> {
     let before = entries.len();
     entries.retain(|e| e.with != with);
     let removed = entries.len() != before;
-    if removed {
+    if entries.is_empty() {
+        s.delete("matches", owner.as_bytes())?;
+    } else if removed {
         save(s, "matches", owner, &entries)?;
     }
     Ok(removed)

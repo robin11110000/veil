@@ -202,7 +202,7 @@ fn delete_account_removes_everything_about_the_user() {
     }
     // Asha is left with nothing that referenced Ravi.
     assert_eq!(logic::matches(&s, &ctx("asha")).unwrap()["matches"].as_array().unwrap().len(), 0);
-    assert!(s.entries() <= baseline + 2, "leftover entries after delete");
+    assert_eq!(s.entries(), baseline, "leftover entries after delete");
 }
 
 #[test]
