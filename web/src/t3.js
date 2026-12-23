@@ -18,7 +18,8 @@ import {
 
 const ENV = import.meta.env.VITE_T3N_ENV || "testnet";
 export const CONTRACT = import.meta.env.VITE_VEIL_CONTRACT || "";
-const SPONSOR = import.meta.env.VITE_SPONSOR_URL || "";
+const SPONSOR = import.meta.env.VITE_SPONSOR_URL || "/api/sponsor";
+const LOW = 10_000_000_000; // the node needs 10,000 credits available to start a call (base units)
 // Terminal 3's node only accepts browser requests from terminal3.io, so the
 // app reaches it through a same-origin path that Vercel forwards (see
 // web/vercel.json). The proxy only ever relays ciphertext: the session is
@@ -69,15 +70,33 @@ export function signOut() {
   did = null;
 }
 
-/** Ask the optional sponsor server to give this new member starter credits. */
-export async function requestCredits() {
-  if (!SPONSOR || !did) return { skipped: true };
-  const res = await fetch(`${SPONSOR.replace(/\/$/, "")}/sponsor`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ did }),
-  });
-  return res.json().catch(() => ({ ok: res.ok }));
+async function available() {
+  try {
+    const b = await client.getBalance();
+    return Number(b?.available ?? 0);
+  } catch {
+    return null; // unknown: let the first call decide
+  }
+}
+
+/**
+ * Make sure the member can pay for their actions. A new email account starts
+ * with no credit, so ask Veil's sponsor function for starter credits.
+ * Resolves to true when the balance is fine (or unknown), false when empty.
+ */
+export async function ensureCredits() {
+  if (MOCK || !client) return true;
+  let bal = await available();
+  if (bal === null || bal >= LOW) return true;
+  try {
+    await fetch(SPONSOR, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ did }) });
+  } catch {}
+  for (let i = 0; i < 5; i++) {
+    bal = await available();
+    if (bal === null || bal >= LOW) return true;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  return false;
 }
 
 export async function balance() {
@@ -119,6 +138,6 @@ function cleanError(e) {
     const i = msg.indexOf(k);
     if (i >= 0) return msg.slice(i).replace(/["}\]]+$/, "");
   }
-  if (/insufficient|balance/i.test(msg)) return "Your account is out of credits.";
+  if (/insufficient|balance|credit|fund/i.test(msg)) return "OUT_OF_CREDITS";
   return msg;
 }

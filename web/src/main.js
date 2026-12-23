@@ -73,6 +73,10 @@ const ICON = {
 };
 
 function toast(msg, kind = "") {
+  if (msg === "OUT_OF_CREDITS") {
+    t3.ensureCredits().then((ok) => toast(ok ? "Credits topped up. Try that again." : "Your account is out of credits.", ok ? "good" : "bad"));
+    return;
+  }
   toastEl.textContent = msg;
   toastEl.className = `show ${kind}`;
   clearTimeout(toast.t);
@@ -180,7 +184,8 @@ function emailStep() {
     busy(btn, true, "Checking the enclave…");
     try {
       await t3.signIn(email, () => codeStep(email));
-      t3.requestCredits().catch(() => {});
+      screen(`<p class="loading">Setting up your account…</p>`);
+      if (!(await t3.ensureCredits())) return creditsScreen(email);
       await afterSignIn();
     } catch (err) {
       console.error(err);
@@ -215,6 +220,27 @@ function codeStep(email) {
     input.oninput = () => input.value.replace(/\D/g, "").length === 6 && submit();
     input.onkeydown = (e) => e.key === "Enter" && submit();
   });
+}
+
+// Fallback when automatic starter credits fail: Terminal 3 pre-funds anyone
+// who claims an account with the same email, and it resolves to the same DID.
+function creditsScreen(email) {
+  screen(`
+    <div class="wizard">
+      <div class="body">
+        <h1>One quick step</h1>
+        <p class="muted">Every action on Veil runs on your own account in Terminal 3's network, so nobody else, including us, can act for you. Your account needs starter credits, which are free.</p>
+        <p>Open Terminal 3's page and sign in with <b>${esc(email)}</b>. It's the same account, so you only do this once.</p>
+        <a class="btn ghost" href="https://www.terminal3.io/claim-page" target="_blank" rel="noopener noreferrer" style="text-decoration:none;margin:18px 0 10px">Get free credits ↗</a>
+      </div>
+      <div class="foot"><button class="btn primary" id="again">I've done it, continue</button></div>
+    </div>`);
+  $("#again").onclick = async (e) => {
+    busy(e.currentTarget, true, "Checking…");
+    if (await t3.ensureCredits()) return afterSignIn();
+    busy(e.currentTarget, false);
+    toast("No credits yet. It can take a minute after claiming.", "bad");
+  };
 }
 
 async function afterSignIn() {
