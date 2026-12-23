@@ -1,7 +1,7 @@
 // Host packages in wit/deps are vendored from the Terminal 3 agent-vault-starter
 // (Trinity release testnet-v1.0.12: host:interfaces@2.4.0, host:tenant@2.0.0).
 // Re-vendor them from the release you deploy to if it changes.
-package z:veil@0.1.0;
+package z:veil@0.2.0;
 
 // tenant-base only: no HTTP import, so nothing a user stores can leave the
 // enclave through this contract. Every reply is built by the functions below.

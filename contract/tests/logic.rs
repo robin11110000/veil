@@ -222,3 +222,80 @@ fn stats_counts_profiles_and_reveals_nothing_else() {
     logic::delete_account(&mut s, &ctx("asha")).unwrap();
     assert_eq!(logic::stats(&s).unwrap()["profiles"], 1);
 }
+
+fn with_details(base: Vec<u8>, extra: Value) -> Vec<u8> {
+    let mut v: Value = serde_json::from_slice(&base).unwrap();
+    for (k, x) in extra.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[test]
+fn hidden_details_never_leave_and_shown_ones_do() {
+    let mut s = Mem::default();
+    let asha = with_details(
+        profile("Asha", "1998-04-10", "woman", &["man"]),
+        json!({
+            "vitals": { "religion": "hindu", "politics": "liberal", "job": "Architect", "height": "165" },
+            "show": ["job", "height"],
+        }),
+    );
+    logic::save_profile(&mut s, &ctx("asha"), &asha).unwrap();
+    logic::save_profile(&mut s, &ctx("ravi"), &profile("Ravi", "1996-09-02", "man", &["woman"])).unwrap();
+
+    let feed = logic::feed(&s, &ctx("ravi")).unwrap();
+    let card = &feed["people"][0];
+    assert_eq!(card["vitals"], json!({ "height": "165", "job": "Architect" }));
+    let text = feed.to_string();
+    assert!(!text.contains("hindu") && !text.contains("liberal"), "sealed details leaked: {text}");
+    assert!(!text.contains("dealbreakers") && !text.contains("\"show\""));
+
+    // The owner still sees everything.
+    let mine = logic::my_profile(&s, &ctx("asha")).unwrap();
+    assert_eq!(mine["profile"]["vitals"]["religion"], "hindu");
+}
+
+#[test]
+fn dealbreakers_filter_inside_the_enclave_and_blank_answers_pass() {
+    let mut s = Mem::default();
+    let asha = with_details(
+        profile("Asha", "1998-04-10", "woman", &["man"]),
+        json!({ "dealbreakers": { "smoking": ["no"], "intention": ["life_partner", "long_term"] } }),
+    );
+    logic::save_profile(&mut s, &ctx("asha"), &asha).unwrap();
+    let smoker = with_details(profile("Kiran", "1995-01-01", "man", &["woman"]), json!({ "vitals": { "smoking": "yes" } }));
+    let casual = with_details(profile("Dev", "1995-01-01", "man", &["woman"]), json!({ "vitals": { "smoking": "no", "intention": "short_term" } }));
+    let good = with_details(profile("Arjun", "1995-01-01", "man", &["woman"]), json!({ "vitals": { "smoking": "no", "intention": "long_term" } }));
+    let blank = profile("Rohan", "1995-01-01", "man", &["woman"]);
+    logic::save_profile(&mut s, &ctx("kiran"), &smoker).unwrap();
+    logic::save_profile(&mut s, &ctx("dev"), &casual).unwrap();
+    logic::save_profile(&mut s, &ctx("arjun"), &good).unwrap();
+    logic::save_profile(&mut s, &ctx("rohan"), &blank).unwrap();
+
+    let names: Vec<String> = logic::feed(&s, &ctx("asha")).unwrap()["people"]
+        .as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["Arjun", "Rohan"]);
+
+    // Filters work both ways: the smoker doesn't see Asha either.
+    let kiran_sees: Vec<String> = logic::feed(&s, &ctx("kiran")).unwrap()["people"]
+        .as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert!(!kiran_sees.contains(&"Asha".to_string()));
+}
+
+#[test]
+fn details_and_dealbreakers_are_validated() {
+    let mut s = Mem::default();
+    let bad = [
+        json!({ "vitals": { "ethnicity": "x" } }),
+        json!({ "vitals": { "religion": "pastafarian" } }),
+        json!({ "vitals": { "height": "400" } }),
+        json!({ "show": ["birth_date"] }),
+        json!({ "dealbreakers": { "job": ["Architect"] } }),
+        json!({ "dealbreakers": { "smoking": [] } }),
+    ];
+    for extra in bad {
+        let p = with_details(profile("Asha", "1998-04-10", "woman", &["man"]), extra.clone());
+        assert!(matches!(logic::save_profile(&mut s, &ctx("asha"), &p), Err(VeilError::BadInput(_))), "accepted {extra}");
+    }
+}

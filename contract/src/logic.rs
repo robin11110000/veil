@@ -24,6 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 
 pub const MAP_TAILS: &[&str] = &["profiles", "index", "likes", "edges", "matches", "chats", "reports"];
@@ -118,6 +119,44 @@ pub struct Profile {
     pub bio: String,
     pub photos: Vec<String>,
     pub prompts: Vec<Prompt>,
+    /// Profile details ("vitals"), keyed by `VITAL_KEYS`. All optional.
+    #[serde(default)]
+    pub vitals: BTreeMap<String, String>,
+    /// Which vitals others may see. Everything else stays sealed: used for
+    /// matching only, never returned to anyone but the owner.
+    #[serde(default)]
+    pub show: Vec<String>,
+    /// Private filters, checked inside the enclave: for each listed vital,
+    /// only people whose answer is in the set appear in your feed. People who
+    /// left that vital blank still appear, so nobody is pushed to disclose.
+    #[serde(default)]
+    pub dealbreakers: BTreeMap<String, Vec<String>>,
+}
+
+/// Free-text vitals (max 60 characters) and height in centimetres.
+pub const TEXT_VITALS: &[&str] = &["job", "school", "hometown"];
+pub const HEIGHT_MIN_CM: u32 = 120;
+pub const HEIGHT_MAX_CM: u32 = 230;
+
+/// Vitals with a fixed set of answers. These are the ones that can be dealbreakers.
+/// Deliberately absent: ethnicity (no filtering people by race) and any location
+/// finer than the city a person types.
+pub const CHOICE_VITALS: &[(&str, &[&str])] = &[
+    ("intention", &["life_partner", "long_term", "long_term_open", "short_term_open", "short_term", "figuring_out"]),
+    ("religion", &["agnostic", "atheist", "buddhist", "christian", "hindu", "jain", "jewish", "muslim", "sikh", "spiritual", "other"]),
+    ("politics", &["liberal", "moderate", "conservative", "not_political", "other"]),
+    ("drinking", &["yes", "sometimes", "no"]),
+    ("smoking", &["yes", "sometimes", "no"]),
+    ("kids", &["have", "dont_have"]),
+    ("family_plans", &["want", "dont_want", "open", "not_sure"]),
+];
+
+fn choice_values(key: &str) -> Option<&'static [&'static str]> {
+    CHOICE_VITALS.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+fn is_vital_key(key: &str) -> bool {
+    key == "height" || TEXT_VITALS.contains(&key) || choice_values(key).is_some()
 }
 
 /// What one person may see of another.
@@ -130,6 +169,8 @@ pub struct PublicView {
     pub bio: String,
     pub photos: Vec<String>,
     pub prompts: Vec<Prompt>,
+    /// Only the vitals the owner chose to show.
+    pub vitals: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +389,33 @@ pub fn validate_profile(p: &Profile, now_secs: u64) -> R<()> {
         check_text("prompt question", &prompt.question, 1, 120)?;
         check_text("prompt answer", &prompt.answer, 1, 300)?;
     }
+    for (key, value) in &p.vitals {
+        if key == "height" {
+            let cm: u32 = value.parse().map_err(|_| VeilError::BadInput("height must be a whole number of cm".into()))?;
+            if !(HEIGHT_MIN_CM..=HEIGHT_MAX_CM).contains(&cm) {
+                return Err(VeilError::BadInput(format!("height must be {HEIGHT_MIN_CM}-{HEIGHT_MAX_CM} cm")));
+            }
+        } else if TEXT_VITALS.contains(&key.as_str()) {
+            check_text(key, value, 1, 60)?;
+        } else if let Some(allowed) = choice_values(key) {
+            if !allowed.contains(&value.as_str()) {
+                return Err(VeilError::BadInput(format!("{value} is not an option for {key}")));
+            }
+        } else {
+            return Err(VeilError::BadInput(format!("unknown profile detail {key}")));
+        }
+    }
+    for key in &p.show {
+        if !is_vital_key(key) {
+            return Err(VeilError::BadInput(format!("unknown profile detail {key}")));
+        }
+    }
+    for (key, values) in &p.dealbreakers {
+        let allowed = choice_values(key).ok_or_else(|| VeilError::BadInput(format!("{key} cannot be a dealbreaker")))?;
+        if values.is_empty() || values.iter().any(|v| !allowed.contains(&v.as_str())) {
+            return Err(VeilError::BadInput(format!("dealbreaker for {key} must list valid options")));
+        }
+    }
     Ok(())
 }
 
@@ -360,17 +428,32 @@ fn public_view(id: &str, p: &Profile, now_secs: u64) -> PublicView {
         bio: p.bio.clone(),
         photos: p.photos.clone(),
         prompts: p.prompts.clone(),
+        vitals: p
+            .vitals
+            .iter()
+            .filter(|(k, _)| p.show.iter().any(|s| s == *k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 
-/// Both people are open to each other's gender and age.
+/// `a`'s private dealbreakers allow `b`. Blank answers pass.
+fn passes_dealbreakers(a: &Profile, b: &Profile) -> bool {
+    a.dealbreakers.iter().all(|(key, allowed)| match b.vitals.get(key) {
+        Some(answer) => allowed.iter().any(|v| v == answer),
+        None => true,
+    })
+}
+
+/// Both people are open to each other's gender and age, and pass each
+/// other's private dealbreakers.
 fn compatible(a: &Profile, b: &Profile, now_secs: u64) -> bool {
     let (Some(age_a), Some(age_b)) = (age_on(&a.birth_date, now_secs), age_on(&b.birth_date, now_secs)) else {
         return false;
     };
     let a_ok_with_b = a.interested_in.contains(&b.gender) && (a.age_min as u32..=a.age_max as u32).contains(&age_b);
     let b_ok_with_a = b.interested_in.contains(&a.gender) && (b.age_min as u32..=b.age_max as u32).contains(&age_a);
-    a_ok_with_b && b_ok_with_a
+    a_ok_with_b && b_ok_with_a && passes_dealbreakers(a, b) && passes_dealbreakers(b, a)
 }
 
 fn blocked_either_way(s: &dyn Store, a: &str, b: &str) -> R<bool> {
