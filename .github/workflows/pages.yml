@@ -1,0 +1,47 @@
+# Publishes the web app to GitHub Pages. Set the repository variable
+# VITE_VEIL_CONTRACT (Settings > Secrets and variables > Actions > Variables)
+# to the value deploy.mjs prints, and optionally VITE_SPONSOR_URL.
+name: pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: ${{ vars.VITE_VEIL_CONTRACT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+        env:
+          VITE_VEIL_CONTRACT: ${{ vars.VITE_VEIL_CONTRACT }}
+          VITE_SPONSOR_URL: ${{ vars.VITE_SPONSOR_URL }}
+          VITE_T3N_ENV: ${{ vars.VITE_T3N_ENV || 'testnet' }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

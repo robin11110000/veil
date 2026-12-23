@@ -1,0 +1,14 @@
+# secrets: the T3 API key lives only here
+.env
+.env.*
+!.env.example
+!web/.env.example
+
+target/
+node_modules/
+dist/
+deploy-output.json
+sponsor-state.json
+*.log
+usage-report.json
+usage-report.md

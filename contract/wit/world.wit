@@ -1,0 +1,47 @@
+// Host packages in wit/deps are vendored from the Terminal 3 agent-vault-starter
+// (Trinity release testnet-v1.0.12: host:interfaces@2.4.0, host:tenant@2.0.0).
+// Re-vendor them from the release you deploy to if it changes.
+package z:veil@0.1.0;
+
+// tenant-base only: no HTTP import, so nothing a user stores can leave the
+// enclave through this contract. Every reply is built by the functions below.
+world veil {
+  import host:tenant/tenant-context@2.0.0;
+  import host:interfaces/logging@2.4.0;
+  import host:interfaces/kv-store@2.4.0;
+
+  export contracts;
+}
+
+interface contracts {
+  record generic-input {
+    input:        option<list<u8>>,
+    user-profile: option<list<u8>>,
+    context:      option<list<u8>>,
+  }
+
+  // Create or replace the caller's own profile.
+  save-profile:   func(req: generic-input) -> result<list<u8>, string>;
+  // The caller's own profile, including the private parts only they may see.
+  my-profile:     func(req: generic-input) -> result<list<u8>, string>;
+  // Up to 10 people the caller and the other person are both open to.
+  feed:           func(req: generic-input) -> result<list<u8>, string>;
+  // Like one photo or prompt of someone. Matches only if they liked the caller too.
+  like:           func(req: generic-input) -> result<list<u8>, string>;
+  // Hide someone from the caller's feed.
+  pass:           func(req: generic-input) -> result<list<u8>, string>;
+  // The caller's matches. One-sided likes are never returned, to anyone.
+  matches:        func(req: generic-input) -> result<list<u8>, string>;
+  // Send a message to a match.
+  send-message:   func(req: generic-input) -> result<list<u8>, string>;
+  // Read the conversation with a match.
+  messages:       func(req: generic-input) -> result<list<u8>, string>;
+  // End a match; the two people never see each other again.
+  unmatch:        func(req: generic-input) -> result<list<u8>, string>;
+  // Report someone; also blocks them for the reporter.
+  report:         func(req: generic-input) -> result<list<u8>, string>;
+  // How many profiles exist. Aggregate only, for the public dashboard.
+  stats:          func(req: generic-input) -> result<list<u8>, string>;
+  // Delete everything Veil holds about the caller.
+  delete-account: func(req: generic-input) -> result<list<u8>, string>;
+}

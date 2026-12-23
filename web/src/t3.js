@@ -1,0 +1,107 @@
+// Talks to the Veil contract inside the T3N enclave.
+//
+// Every call goes out over the SDK's encrypted session, opened only after the
+// node's TDX attestation has been checked against the operator-signed trust
+// anchor. The person signs in with their own email (one-time code), so each
+// call runs, and is billed, under their own DID. Veil's web host never sees
+// a profile, a like or a message.
+
+import {
+  T3nClient,
+  loadWasmComponent,
+  createEmailOtpAuthInput,
+  resolveTrustAnchor,
+  setEnvironment,
+  getNodeUrl,
+  getContractVersion,
+} from "@terminal3/t3n-sdk";
+
+const ENV = import.meta.env.VITE_T3N_ENV || "testnet";
+export const CONTRACT = import.meta.env.VITE_VEIL_CONTRACT || "";
+const SPONSOR = import.meta.env.VITE_SPONSOR_URL || "";
+
+let client = null;
+let version = null;
+let did = null;
+
+export const configured = () => /^z:[0-9a-f]+:veil$/i.test(CONTRACT);
+export const myDid = () => did;
+
+/**
+ * Open an attested session and sign in with an emailed one-time code.
+ * `askCode` is called once the node has sent the code; it resolves to what
+ * the person typed.
+ */
+export async function signIn(email, askCode) {
+  setEnvironment(ENV);
+  const c = new T3nClient({
+    trustAnchor: await resolveTrustAnchor(ENV),
+    wasmComponent: await loadWasmComponent(),
+  });
+  await c.handshake();
+  const result = await c.authenticate(
+    createEmailOtpAuthInput({ email, getOtpCode: askCode, locale: navigator.language }),
+  );
+  did = typeof result === "string" ? result : result?.value;
+  client = c;
+  version = await getContractVersion(getNodeUrl(), CONTRACT);
+  return did;
+}
+
+export function signOut() {
+  client = null;
+  did = null;
+}
+
+/** Ask the optional sponsor server to give this new member starter credits. */
+export async function requestCredits() {
+  if (!SPONSOR || !did) return { skipped: true };
+  const res = await fetch(`${SPONSOR.replace(/\/$/, "")}/sponsor`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ did }),
+  });
+  return res.json().catch(() => ({ ok: res.ok }));
+}
+
+export async function balance() {
+  if (!client) return null;
+  try {
+    return await client.getBalance();
+  } catch {
+    return null;
+  }
+}
+
+/** Call one contract function. Contract refusals come back as Error messages. */
+export async function call(fn, input = {}) {
+  if (!client) throw new Error("sign in first");
+  try {
+    return await client.executeAndDecode({
+      contract_id: CONTRACT,
+      contract_version: version,
+      function_name: fn,
+      input,
+    });
+  } catch (e) {
+    throw new Error(cleanError(e));
+  }
+}
+
+function cleanError(e) {
+  const msg = String(e?.message ?? e);
+  // Surface the contract's own sentence when the node wraps it.
+  const known = [
+    "create your profile first",
+    "you can only do this with a match",
+    "that person is not on Veil",
+    "only you can do this",
+    "invalid input:",
+  ];
+  for (const k of known) {
+    const i = msg.indexOf(k);
+    if (i >= 0) return msg.slice(i).replace(/["}\]]+$/, "");
+  }
+  if (/insufficient|balance/i.test(msg)) return "Your account is out of credits.";
+  return msg;
+}

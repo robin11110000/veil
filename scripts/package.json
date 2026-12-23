@@ -1,0 +1,13 @@
+{
+  "name": "veil-scripts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "node --env-file=../.env deploy.mjs",
+    "sponsor": "node --env-file=../.env sponsor.mjs",
+    "usage": "node --env-file=../.env usage.mjs"
+  },
+  "dependencies": {
+    "@terminal3/t3n-sdk": "^5.49.0"
+  }
+}

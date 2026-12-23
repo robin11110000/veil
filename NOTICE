@@ -1,0 +1,10 @@
+Veil
+Copyright 2026 the Veil authors
+
+This product includes software from Terminal 3:
+  contract/wit/deps/host-interfaces-2.4.0 and contract/wit/deps/host-tenant-2.0.0,
+  vendored from https://github.com/Terminal-3/agent-vault-starter
+  (Trinity release testnet-v1.0.12), licensed under the Apache License 2.0.
+  Copyright 2026 Terminal 3.
+
+The web app depends on @terminal3/t3n-sdk (MIT).

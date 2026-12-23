@@ -1,0 +1,640 @@
+//! Veil's rules, written against a plain key-value store so they can be
+//! unit-tested natively and run unchanged inside the T3N enclave.
+//!
+//! Privacy rules this file enforces (each is a deliberate contrast with how
+//! mainstream dating apps work):
+//! - A like is never revealed unless it is mutual. There is no "who liked me"
+//!   call, so a one-sided like cannot leak, not even to the operator's app.
+//! - Birth date and who someone is open to dating are only used for matching.
+//!   No function returns them to anyone but their owner.
+//! - Messages can only be read by the two people in the match.
+//! - Deleting an account deletes the profile, likes in both directions,
+//!   matches and conversations.
+//!
+//! Maps (create them before first use, readable and writable only by this
+//! contract). Keys use lowercase hex of the user's DID ("id" below).
+//! - `profiles`: id -> Profile JSON
+//! - `index`:    "all" -> JSON list of ids with a profile
+//! - `likes`:    "<from>|<to>" -> Edge JSON (like, pass or block)
+//! - `edges`:    "out|<id>" / "in|<id>" -> JSON list of ids, so deletion can
+//!               find every edge without scanning
+//! - `matches`:  id -> JSON list of MatchEntry
+//! - `chats`:    "<pair>|n" -> message count, "<pair>|<i>" -> Message JSON
+//! - `reports`:  "<reporter>|<target>" -> Report JSON
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fmt;
+
+pub const MAP_TAILS: &[&str] = &["profiles", "index", "likes", "edges", "matches", "chats", "reports"];
+
+const FEED_LIMIT: usize = 10;
+const MESSAGES_PAGE: u64 = 50;
+const MAX_PHOTOS: usize = 6;
+const MAX_PHOTO_BYTES: usize = 300_000;
+const MAX_PROMPTS: usize = 3;
+const MAX_MESSAGE_CHARS: usize = 1000;
+const MAX_NOTE_CHARS: usize = 200;
+
+// ---------------------------------------------------------------- storage
+
+pub trait Store {
+    fn get(&self, map: &str, key: &[u8]) -> Result<Option<Vec<u8>>, String>;
+    fn put(&mut self, map: &str, key: &[u8], value: &[u8]) -> Result<(), String>;
+    fn delete(&mut self, map: &str, key: &[u8]) -> Result<bool, String>;
+}
+
+/// Who is calling and when, as the host reports it.
+pub struct Ctx {
+    pub caller: Option<Vec<u8>>,
+    pub delegated: bool,
+    pub now_secs: u64,
+}
+
+// ---------------------------------------------------------------- errors
+
+#[derive(Debug, PartialEq)]
+pub enum VeilError {
+    NoCaller,
+    Delegated,
+    BadInput(String),
+    NoProfile,
+    NotFound,
+    NotMatched,
+    Storage(String),
+}
+
+impl fmt::Display for VeilError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoCaller => f.write_str("sign in to Veil first"),
+            Self::Delegated => f.write_str("only you can do this; an agent acting for you cannot"),
+            Self::BadInput(why) => write!(f, "invalid input: {why}"),
+            Self::NoProfile => f.write_str("create your profile first"),
+            Self::NotFound => f.write_str("that person is not on Veil"),
+            Self::NotMatched => f.write_str("you can only do this with a match"),
+            Self::Storage(why) => write!(f, "storage error: {why}"),
+        }
+    }
+}
+
+impl From<String> for VeilError {
+    fn from(e: String) -> Self {
+        Self::Storage(e)
+    }
+}
+
+type R<T> = Result<T, VeilError>;
+
+// ---------------------------------------------------------------- data
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Gender {
+    Woman,
+    Man,
+    Nonbinary,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    pub question: String,
+    pub answer: String,
+}
+
+/// Everything a user tells Veil. `birth_date`, `interested_in`, `age_min` and
+/// `age_max` are private: only `my_profile` ever returns them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub name: String,
+    pub birth_date: String,
+    pub gender: Gender,
+    pub interested_in: Vec<Gender>,
+    pub age_min: u8,
+    pub age_max: u8,
+    pub city: String,
+    pub bio: String,
+    pub photos: Vec<String>,
+    pub prompts: Vec<Prompt>,
+}
+
+/// What one person may see of another.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PublicView {
+    pub id: String,
+    pub name: String,
+    pub age: u32,
+    pub city: String,
+    pub bio: String,
+    pub photos: Vec<String>,
+    pub prompts: Vec<Prompt>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Like,
+    Pass,
+    Block,
+}
+
+/// What a like points at: one photo or one prompt, with an optional note.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LikeTarget {
+    pub kind: String,
+    pub index: usize,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub kind: EdgeKind,
+    #[serde(default)]
+    pub target: Option<LikeTarget>,
+    pub at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatchEntry {
+    pub with: String,
+    pub at: u64,
+    /// What they liked about you. Only shown once the like is mutual.
+    pub their_like: Option<LikeTarget>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Message {
+    pub from: String,
+    pub text: String,
+    pub at: u64,
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn caller_id(ctx: &Ctx) -> R<String> {
+    let did = ctx.caller.as_deref().ok_or(VeilError::NoCaller)?;
+    if ctx.delegated {
+        return Err(VeilError::Delegated);
+    }
+    Ok(hex::encode(did))
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> R<T> {
+    // serde's message can quote the offending value, so only the position is passed on.
+    serde_json::from_slice(bytes)
+        .map_err(|e| VeilError::BadInput(format!("unreadable request (line {}, column {})", e.line(), e.column())))
+}
+
+fn load<T: for<'de> Deserialize<'de>>(s: &dyn Store, map: &str, key: &str) -> R<Option<T>> {
+    match s.get(map, key.as_bytes())? {
+        None => Ok(None),
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| VeilError::Storage(format!("corrupt entry in {map}"))),
+    }
+}
+
+fn save<T: Serialize>(s: &mut dyn Store, map: &str, key: &str, value: &T) -> R<()> {
+    let bytes = serde_json::to_vec(value).map_err(|e| VeilError::Storage(e.to_string()))?;
+    Ok(s.put(map, key.as_bytes(), &bytes)?)
+}
+
+fn list(s: &dyn Store, map: &str, key: &str) -> R<Vec<String>> {
+    Ok(load::<Vec<String>>(s, map, key)?.unwrap_or_default())
+}
+
+fn list_add(s: &mut dyn Store, map: &str, key: &str, id: &str) -> R<()> {
+    let mut ids = list(s, map, key)?;
+    if !ids.iter().any(|x| x == id) {
+        ids.push(id.to_string());
+        save(s, map, key, &ids)?;
+    }
+    Ok(())
+}
+
+fn list_remove(s: &mut dyn Store, map: &str, key: &str, id: &str) -> R<()> {
+    let mut ids = list(s, map, key)?;
+    let before = ids.len();
+    ids.retain(|x| x != id);
+    if ids.len() != before {
+        save(s, map, key, &ids)?;
+    }
+    Ok(())
+}
+
+fn edge_key(from: &str, to: &str) -> String {
+    format!("{from}|{to}")
+}
+
+fn pair_key(a: &str, b: &str) -> String {
+    if a < b {
+        format!("{a}:{b}")
+    } else {
+        format!("{b}:{a}")
+    }
+}
+
+fn require_id(v: &Value, field: &str) -> R<String> {
+    let id = v
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| VeilError::BadInput(format!("missing {field}")))?;
+    if id.is_empty() || id.len() > 512 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(VeilError::BadInput(format!("{field} is not a Veil id")));
+    }
+    Ok(id.to_ascii_lowercase())
+}
+
+// ---------------------------------------------------------------- dates
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
+fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
+    let mut parts = s.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || s.len() != 10 || !(1..=12).contains(&m) || d == 0 {
+        return None;
+    }
+    // Reject impossible days such as 2023-02-30 by round-tripping.
+    (civil_from_days(days_from_civil(y, m, d)) == (y, m, d)).then_some((y, m, d))
+}
+
+/// Whole years between `birth_date` and `now_secs`, or None if the date is invalid or in the future.
+pub fn age_on(birth_date: &str, now_secs: u64) -> Option<u32> {
+    let (by, bm, bd) = parse_date(birth_date)?;
+    let (ny, nm, nd) = civil_from_days((now_secs / 86_400) as i64);
+    if (by, bm, bd) > (ny, nm, nd) {
+        return None;
+    }
+    let mut age = ny - by;
+    if (nm, nd) < (bm, bd) {
+        age -= 1;
+    }
+    u32::try_from(age).ok()
+}
+
+// ---------------------------------------------------------------- validation
+
+fn check_text(field: &str, value: &str, min: usize, max: usize) -> R<()> {
+    let n = value.trim().chars().count();
+    if n < min || n > max {
+        return Err(VeilError::BadInput(format!("{field} must be {min}-{max} characters")));
+    }
+    Ok(())
+}
+
+pub fn validate_profile(p: &Profile, now_secs: u64) -> R<()> {
+    check_text("name", &p.name, 1, 40)?;
+    check_text("city", &p.city, 1, 60)?;
+    check_text("bio", &p.bio, 0, 500)?;
+    let age = age_on(&p.birth_date, now_secs).ok_or_else(|| VeilError::BadInput("birth_date must be a real past date, YYYY-MM-DD".into()))?;
+    if age < 18 {
+        return Err(VeilError::BadInput("you must be 18 or older to use Veil".into()));
+    }
+    if age > 100 {
+        return Err(VeilError::BadInput("check your birth date".into()));
+    }
+    if p.interested_in.is_empty() {
+        return Err(VeilError::BadInput("choose who you are open to meeting".into()));
+    }
+    if p.age_min < 18 || p.age_min > p.age_max || p.age_max > 100 {
+        return Err(VeilError::BadInput("age range must be between 18 and 100".into()));
+    }
+    if p.photos.is_empty() || p.photos.len() > MAX_PHOTOS {
+        return Err(VeilError::BadInput(format!("add 1-{MAX_PHOTOS} photos")));
+    }
+    for photo in &p.photos {
+        let ok_type = ["data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/png;base64,"]
+            .iter()
+            .any(|prefix| photo.starts_with(prefix));
+        if !ok_type || photo.len() > MAX_PHOTO_BYTES {
+            return Err(VeilError::BadInput("each photo must be a JPEG, WebP or PNG under 300 KB".into()));
+        }
+    }
+    if p.prompts.len() > MAX_PROMPTS {
+        return Err(VeilError::BadInput(format!("up to {MAX_PROMPTS} prompts")));
+    }
+    for prompt in &p.prompts {
+        check_text("prompt question", &prompt.question, 1, 120)?;
+        check_text("prompt answer", &prompt.answer, 1, 300)?;
+    }
+    Ok(())
+}
+
+fn public_view(id: &str, p: &Profile, now_secs: u64) -> PublicView {
+    PublicView {
+        id: id.to_string(),
+        name: p.name.clone(),
+        age: age_on(&p.birth_date, now_secs).unwrap_or(0),
+        city: p.city.clone(),
+        bio: p.bio.clone(),
+        photos: p.photos.clone(),
+        prompts: p.prompts.clone(),
+    }
+}
+
+/// Both people are open to each other's gender and age.
+fn compatible(a: &Profile, b: &Profile, now_secs: u64) -> bool {
+    let (Some(age_a), Some(age_b)) = (age_on(&a.birth_date, now_secs), age_on(&b.birth_date, now_secs)) else {
+        return false;
+    };
+    let a_ok_with_b = a.interested_in.contains(&b.gender) && (a.age_min as u32..=a.age_max as u32).contains(&age_b);
+    let b_ok_with_a = b.interested_in.contains(&a.gender) && (b.age_min as u32..=b.age_max as u32).contains(&age_a);
+    a_ok_with_b && b_ok_with_a
+}
+
+fn blocked_either_way(s: &dyn Store, a: &str, b: &str) -> R<bool> {
+    for key in [edge_key(a, b), edge_key(b, a)] {
+        if let Some(edge) = load::<Edge>(s, "likes", &key)? {
+            if edge.kind == EdgeKind::Block {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn set_edge(s: &mut dyn Store, from: &str, to: &str, edge: &Edge) -> R<()> {
+    save(s, "likes", &edge_key(from, to), edge)?;
+    list_add(s, "edges", &format!("out|{from}"), to)?;
+    list_add(s, "edges", &format!("in|{to}"), from)
+}
+
+fn remove_match_entry(s: &mut dyn Store, owner: &str, with: &str) -> R<bool> {
+    let mut entries = load::<Vec<MatchEntry>>(s, "matches", owner)?.unwrap_or_default();
+    let before = entries.len();
+    entries.retain(|e| e.with != with);
+    let removed = entries.len() != before;
+    if removed {
+        save(s, "matches", owner, &entries)?;
+    }
+    Ok(removed)
+}
+
+fn delete_chat(s: &mut dyn Store, a: &str, b: &str) -> R<()> {
+    let pair = pair_key(a, b);
+    let count = load::<u64>(s, "chats", &format!("{pair}|n"))?.unwrap_or(0);
+    for i in 0..count {
+        s.delete("chats", format!("{pair}|{i}").as_bytes())?;
+    }
+    s.delete("chats", format!("{pair}|n").as_bytes())?;
+    Ok(())
+}
+
+fn is_matched(s: &dyn Store, me: &str, other: &str) -> R<bool> {
+    Ok(load::<Vec<MatchEntry>>(s, "matches", me)?
+        .unwrap_or_default()
+        .iter()
+        .any(|e| e.with == other))
+}
+
+// ---------------------------------------------------------------- functions
+
+pub fn save_profile(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let profile: Profile = parse(input)?;
+    validate_profile(&profile, ctx.now_secs)?;
+    let created = load::<Profile>(s, "profiles", &me)?.is_none();
+    save(s, "profiles", &me, &profile)?;
+    list_add(s, "index", "all", &me)?;
+    Ok(json!({ "saved": true, "id": me, "custom": { "veil_op": "save_profile", "created": created.to_string() } }))
+}
+
+pub fn my_profile(s: &dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let profile = load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    Ok(json!({ "id": me, "profile": profile, "custom": { "veil_op": "my_profile" } }))
+}
+
+pub fn feed(s: &dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let mine = load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    let mut people = Vec::new();
+    for id in list(s, "index", "all")? {
+        if people.len() >= FEED_LIMIT {
+            break;
+        }
+        if id == me || load::<Edge>(s, "likes", &edge_key(&me, &id))?.is_some() || blocked_either_way(s, &me, &id)? {
+            continue;
+        }
+        let Some(theirs) = load::<Profile>(s, "profiles", &id)? else { continue };
+        if compatible(&mine, &theirs, ctx.now_secs) {
+            people.push(public_view(&id, &theirs, ctx.now_secs));
+        }
+    }
+    let n = people.len();
+    Ok(json!({ "people": people, "custom": { "veil_op": "feed", "shown": n.to_string() } }))
+}
+
+pub fn like(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let v: Value = parse(input)?;
+    let to = require_id(&v, "to")?;
+    let target: LikeTarget = serde_json::from_value(v.get("target").cloned().unwrap_or(Value::Null))
+        .map_err(|_| VeilError::BadInput("target must be { kind: \"photo\"|\"prompt\", index, note }".into()))?;
+    if to == me {
+        return Err(VeilError::BadInput("you cannot like yourself".into()));
+    }
+    load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    let theirs = load::<Profile>(s, "profiles", &to)?.ok_or(VeilError::NotFound)?;
+    let max_index = match target.kind.as_str() {
+        "photo" => theirs.photos.len(),
+        "prompt" => theirs.prompts.len(),
+        _ => return Err(VeilError::BadInput("target kind must be photo or prompt".into())),
+    };
+    if target.index >= max_index {
+        return Err(VeilError::BadInput("that photo or prompt does not exist".into()));
+    }
+    check_text("note", &target.note, 0, MAX_NOTE_CHARS)?;
+    if blocked_either_way(s, &me, &to)? {
+        // Same answer as an unanswered like, so a block is never revealed.
+        return Ok(json!({ "matched": false, "custom": { "veil_op": "like", "matched": "false" } }));
+    }
+    set_edge(s, &me, &to, &Edge { kind: EdgeKind::Like, target: Some(target.clone()), at: ctx.now_secs })?;
+
+    let theirs_to_me = load::<Edge>(s, "likes", &edge_key(&to, &me))?;
+    let mutual = matches!(&theirs_to_me, Some(e) if e.kind == EdgeKind::Like);
+    if !mutual {
+        return Ok(json!({ "matched": false, "custom": { "veil_op": "like", "matched": "false" } }));
+    }
+    if !is_matched(s, &me, &to)? {
+        let their_target = theirs_to_me.and_then(|e| e.target);
+        let mut mine = load::<Vec<MatchEntry>>(s, "matches", &me)?.unwrap_or_default();
+        mine.push(MatchEntry { with: to.clone(), at: ctx.now_secs, their_like: their_target });
+        save(s, "matches", &me, &mine)?;
+        let mut other = load::<Vec<MatchEntry>>(s, "matches", &to)?.unwrap_or_default();
+        other.push(MatchEntry { with: me.clone(), at: ctx.now_secs, their_like: Some(target) });
+        save(s, "matches", &to, &other)?;
+    }
+    Ok(json!({
+        "matched": true,
+        "match": public_view(&to, &theirs, ctx.now_secs),
+        "custom": { "veil_op": "like", "matched": "true" },
+    }))
+}
+
+pub fn pass(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let to = require_id(&parse::<Value>(input)?, "to")?;
+    if to == me {
+        return Err(VeilError::BadInput("you cannot pass on yourself".into()));
+    }
+    // A pass never overwrites a block.
+    if !blocked_either_way(s, &me, &to)? {
+        set_edge(s, &me, &to, &Edge { kind: EdgeKind::Pass, target: None, at: ctx.now_secs })?;
+    }
+    Ok(json!({ "passed": true, "custom": { "veil_op": "pass" } }))
+}
+
+pub fn matches(s: &dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let mut out = Vec::new();
+    for entry in load::<Vec<MatchEntry>>(s, "matches", &me)?.unwrap_or_default() {
+        let Some(profile) = load::<Profile>(s, "profiles", &entry.with)? else { continue };
+        let pair = pair_key(&me, &entry.with);
+        let count = load::<u64>(s, "chats", &format!("{pair}|n"))?.unwrap_or(0);
+        let last = if count > 0 { load::<Message>(s, "chats", &format!("{pair}|{}", count - 1))? } else { None };
+        out.push(json!({
+            "person": public_view(&entry.with, &profile, ctx.now_secs),
+            "matched_at": entry.at,
+            "their_like": entry.their_like,
+            "last_message": last,
+        }));
+    }
+    let n = out.len();
+    Ok(json!({ "matches": out, "custom": { "veil_op": "matches", "count": n.to_string() } }))
+}
+
+pub fn send_message(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let v: Value = parse(input)?;
+    let to = require_id(&v, "to")?;
+    let text = v.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    check_text("message", &text, 1, MAX_MESSAGE_CHARS)?;
+    if !is_matched(s, &me, &to)? {
+        return Err(VeilError::NotMatched);
+    }
+    let pair = pair_key(&me, &to);
+    let count_key = format!("{pair}|n");
+    let count = load::<u64>(s, "chats", &count_key)?.unwrap_or(0);
+    save(s, "chats", &format!("{pair}|{count}"), &Message { from: me, text, at: ctx.now_secs })?;
+    save(s, "chats", &count_key, &(count + 1))?;
+    Ok(json!({ "sent": true, "index": count, "custom": { "veil_op": "send_message" } }))
+}
+
+pub fn messages(s: &dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let v: Value = parse(input)?;
+    let with = require_id(&v, "with")?;
+    if !is_matched(s, &me, &with)? {
+        return Err(VeilError::NotMatched);
+    }
+    let pair = pair_key(&me, &with);
+    let count = load::<u64>(s, "chats", &format!("{pair}|n"))?.unwrap_or(0);
+    let after = v.get("after").and_then(Value::as_u64);
+    let start = match after {
+        Some(a) => (a + 1).min(count),
+        None => count.saturating_sub(MESSAGES_PAGE),
+    };
+    let end = (start + MESSAGES_PAGE).min(count);
+    let mut out = Vec::new();
+    for i in start..end {
+        if let Some(m) = load::<Message>(s, "chats", &format!("{pair}|{i}"))? {
+            out.push(json!({ "index": i, "mine": m.from == me, "text": m.text, "at": m.at }));
+        }
+    }
+    Ok(json!({ "messages": out, "total": count, "custom": { "veil_op": "messages" } }))
+}
+
+fn block(s: &mut dyn Store, me: &str, other: &str, now: u64) -> R<()> {
+    set_edge(s, me, other, &Edge { kind: EdgeKind::Block, target: None, at: now })?;
+    let was_matched = remove_match_entry(s, me, other)?;
+    remove_match_entry(s, other, me)?;
+    if was_matched {
+        delete_chat(s, me, other)?;
+    }
+    Ok(())
+}
+
+pub fn unmatch(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let with = require_id(&parse::<Value>(input)?, "with")?;
+    if !is_matched(s, &me, &with)? {
+        return Err(VeilError::NotMatched);
+    }
+    block(s, &me, &with, ctx.now_secs)?;
+    Ok(json!({ "unmatched": true, "custom": { "veil_op": "unmatch" } }))
+}
+
+pub fn report(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let v: Value = parse(input)?;
+    let target = require_id(&v, "target")?;
+    let reason = v.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    check_text("reason", &reason, 1, 500)?;
+    if target == me {
+        return Err(VeilError::BadInput("you cannot report yourself".into()));
+    }
+    load::<Profile>(s, "profiles", &target)?.ok_or(VeilError::NotFound)?;
+    save(s, "reports", &edge_key(&me, &target), &json!({ "reason": reason, "at": ctx.now_secs }))?;
+    block(s, &me, &target, ctx.now_secs)?;
+    Ok(json!({ "reported": true, "custom": { "veil_op": "report" } }))
+}
+
+/// Public, aggregate-only numbers for the traction dashboard: how many
+/// profiles exist. No ids, names or anything else about anyone.
+pub fn stats(s: &dyn Store) -> R<Value> {
+    let profiles = list(s, "index", "all")?.len();
+    Ok(json!({ "profiles": profiles, "custom": { "veil_op": "stats" } }))
+}
+
+pub fn delete_account(s: &mut dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    for entry in load::<Vec<MatchEntry>>(s, "matches", &me)?.unwrap_or_default() {
+        remove_match_entry(s, &entry.with, &me)?;
+        delete_chat(s, &me, &entry.with)?;
+    }
+    s.delete("matches", me.as_bytes())?;
+    for to in list(s, "edges", &format!("out|{me}"))? {
+        s.delete("likes", edge_key(&me, &to).as_bytes())?;
+        list_remove(s, "edges", &format!("in|{to}"), &me)?;
+    }
+    for from in list(s, "edges", &format!("in|{me}"))? {
+        s.delete("likes", edge_key(&from, &me).as_bytes())?;
+        list_remove(s, "edges", &format!("out|{from}"), &me)?;
+    }
+    s.delete("edges", format!("out|{me}").as_bytes())?;
+    s.delete("edges", format!("in|{me}").as_bytes())?;
+    s.delete("profiles", me.as_bytes())?;
+    list_remove(s, "index", "all", &me)?;
+    // Reports this user filed stay, so moderation still works after they leave.
+    Ok(json!({ "deleted": true, "custom": { "veil_op": "delete_account" } }))
+}
