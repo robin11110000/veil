@@ -338,3 +338,12 @@ textarea { resize: none; line-height: 1.45; }
 .link-btn:disabled { color: #a39aa8; cursor: default; font-weight: 500; }
 .btn.ghost-light { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.22); display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
 .btn.ghost-light svg { width: 18px; height: 18px; }
+
+/* ---- vault: how Veil is different ---- */
+.compare { display: flex; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.compare:last-child { border-bottom: 0; }
+.compare > svg { width: 20px; height: 20px; flex: none; margin-top: 2px; color: var(--accent); }
+.compare b { display: block; font-size: 15px; margin-bottom: 4px; }
+.compare span { display: block; font-size: 13.5px; line-height: 1.45; }
+.compare .them { color: #8d8492; }
+.compare .us { color: var(--ink); margin-top: 3px; font-weight: 500; }
