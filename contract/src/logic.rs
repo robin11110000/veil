@@ -51,6 +51,9 @@ pub const PHOTO_MATCH: f64 = 0.5;
 /// Selfie vs. a face verified on another account: this similar means the same person.
 pub const DUPLICATE_MATCH: f64 = 0.6;
 const MAX_DEMO: usize = 20;
+const MAX_HIDDEN_WORDS: usize = 50;
+const LIKES_YOU_LIMIT: usize = 50;
+const DAY_SECS: u64 = 86_400;
 
 // ---------------------------------------------------------------- storage
 
@@ -227,6 +230,9 @@ pub struct Edge {
     #[serde(default)]
     pub target: Option<LikeTarget>,
     pub at: u64,
+    /// A rose: one a day, shown first in the other person's Likes You.
+    #[serde(default)]
+    pub rose: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -614,6 +620,9 @@ pub fn feed(s: &dyn Store, ctx: &Ctx) -> R<Value> {
         if *id == me || load::<Edge>(s, "likes", &edge_key(&me, id))?.is_some() || blocked_either_way(s, &me, id)? {
             continue;
         }
+        if is_paused(s, id)? {
+            continue;
+        }
         let Some(theirs) = load::<Profile>(s, "profiles", id)? else { continue };
         if compatible(&mine, &theirs, ctx.now_secs) {
             people.push(public_view(s, id, &theirs, ctx.now_secs)?);
@@ -627,30 +636,48 @@ pub fn like(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
     let me = caller_id(ctx)?;
     let v: Value = parse(input)?;
     let to = require_id(&v, "to")?;
-    let target: LikeTarget = serde_json::from_value(v.get("target").cloned().unwrap_or(Value::Null))
-        .map_err(|_| VeilError::BadInput("target must be { kind: \"photo\"|\"prompt\", index, note }".into()))?;
     if to == me {
         return Err(VeilError::BadInput("you cannot like yourself".into()));
     }
     load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
     let theirs = load::<Profile>(s, "profiles", &to)?.ok_or(VeilError::NotFound)?;
-    let max_index = match target.kind.as_str() {
-        "photo" => theirs.photos.len(),
-        "prompt" => theirs.prompts.len(),
-        _ => return Err(VeilError::BadInput("target kind must be photo or prompt".into())),
+    let they_liked_me = matches!(load::<Edge>(s, "likes", &edge_key(&to, &me))?, Some(e) if e.kind == EdgeKind::Like);
+    // Liking someone back from Likes You needs no photo or prompt, like Hinge.
+    let target: Option<LikeTarget> = match v.get("target") {
+        None | Some(Value::Null) if they_liked_me => None,
+        t => Some(
+            serde_json::from_value(t.cloned().unwrap_or(Value::Null))
+                .map_err(|_| VeilError::BadInput("target must be { kind: \"photo\"|\"prompt\", index, note }".into()))?,
+        ),
     };
-    if target.index >= max_index {
-        return Err(VeilError::BadInput("that photo or prompt does not exist".into()));
+    if let Some(target) = &target {
+        let max_index = match target.kind.as_str() {
+            "photo" => theirs.photos.len(),
+            "prompt" => theirs.prompts.len(),
+            _ => return Err(VeilError::BadInput("target kind must be photo or prompt".into())),
+        };
+        if target.index >= max_index {
+            return Err(VeilError::BadInput("that photo or prompt does not exist".into()));
+        }
+        check_text("note", &target.note, 0, MAX_NOTE_CHARS)?;
     }
-    check_text("note", &target.note, 0, MAX_NOTE_CHARS)?;
+    let rose = v.get("rose").and_then(Value::as_bool).unwrap_or(false);
+    if rose {
+        let today = ctx.now_secs / DAY_SECS;
+        if load::<u64>(s, "index", &format!("rose|{me}"))? == Some(today) {
+            return Err(VeilError::BadInput("you've sent today's rose. You get a new one tomorrow".into()));
+        }
+        save(s, "index", &format!("rose|{me}"), &today)?;
+    }
     if blocked_either_way(s, &me, &to)? {
         // Same answer as an unanswered like, so a block is never revealed.
         return Ok(json!({ "matched": false, "custom": { "veil_op": "like", "matched": "false" } }));
     }
-    set_edge(s, &me, &to, &Edge { kind: EdgeKind::Like, target: Some(target.clone()), at: ctx.now_secs })?;
+    s.delete("index", format!("lastpass|{me}").as_bytes())?;
+    set_edge(s, &me, &to, &Edge { kind: EdgeKind::Like, target: target.clone(), at: ctx.now_secs, rose })?;
     // Demo profiles like everyone back, so the match and chat flow can be tried.
     if is_demo(s, &to)? && load::<Edge>(s, "likes", &edge_key(&to, &me))?.is_none() {
-        set_edge(s, &to, &me, &Edge { kind: EdgeKind::Like, target: None, at: ctx.now_secs })?;
+        set_edge(s, &to, &me, &Edge { kind: EdgeKind::Like, target: None, at: ctx.now_secs, rose: false })?;
     }
 
     let theirs_to_me = load::<Edge>(s, "likes", &edge_key(&to, &me))?;
@@ -664,7 +691,7 @@ pub fn like(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
         mine.push(MatchEntry { with: to.clone(), at: ctx.now_secs, their_like: their_target });
         save(s, "matches", &me, &mine)?;
         let mut other = load::<Vec<MatchEntry>>(s, "matches", &to)?.unwrap_or_default();
-        other.push(MatchEntry { with: me.clone(), at: ctx.now_secs, their_like: Some(target) });
+        other.push(MatchEntry { with: me.clone(), at: ctx.now_secs, their_like: target });
         save(s, "matches", &to, &other)?;
     }
     Ok(json!({
@@ -682,7 +709,8 @@ pub fn pass(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
     }
     // A pass never overwrites a block.
     if !blocked_either_way(s, &me, &to)? {
-        set_edge(s, &me, &to, &Edge { kind: EdgeKind::Pass, target: None, at: ctx.now_secs })?;
+        set_edge(s, &me, &to, &Edge { kind: EdgeKind::Pass, target: None, at: ctx.now_secs, rose: false })?;
+        save(s, "index", &format!("lastpass|{me}"), &to)?;
     }
     Ok(json!({ "passed": true, "custom": { "veil_op": "pass" } }))
 }
@@ -748,7 +776,7 @@ pub fn messages(s: &dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
 }
 
 fn block(s: &mut dyn Store, me: &str, other: &str, now: u64) -> R<()> {
-    set_edge(s, me, other, &Edge { kind: EdgeKind::Block, target: None, at: now })?;
+    set_edge(s, me, other, &Edge { kind: EdgeKind::Block, target: None, at: now, rose: false })?;
     let was_matched = remove_match_entry(s, me, other)?;
     remove_match_entry(s, other, me)?;
     if was_matched {
@@ -811,6 +839,9 @@ fn erase(s: &mut dyn Store, me: &str) -> R<()> {
         list_remove(s, "edges", &format!("in|{to}"), &me)?;
     }
     for from in list(s, "edges", &format!("in|{me}"))? {
+        if load::<String>(s, "index", &format!("lastpass|{from}"))?.as_deref() == Some(me.as_str()) {
+            s.delete("index", format!("lastpass|{from}").as_bytes())?;
+        }
         s.delete("likes", edge_key(&from, &me).as_bytes())?;
         list_remove(s, "edges", &format!("out|{from}"), &me)?;
     }
@@ -820,6 +851,9 @@ fn erase(s: &mut dyn Store, me: &str) -> R<()> {
     list_remove(s, "index", "all", &me)?;
     s.delete("faces", me.as_bytes())?;
     list_remove(s, "faces", "all", &me)?;
+    for k in ["rose", "paused", "hw", "lastpass"] {
+        s.delete("index", format!("{k}|{me}").as_bytes())?;
+    }
     Ok(())
 }
 
@@ -901,4 +935,112 @@ pub fn seed_demo(s: &mut dyn Store, ctx: &Ctx, tenant: &[u8], input: &[u8]) -> R
     }
     let n = seed.profiles.len();
     Ok(json!({ "seeded": n, "custom": { "veil_op": "seed_demo" } }))
+}
+
+// ---------------------------------------------------------------- likes you, rewind, settings
+
+fn is_paused(s: &dyn Store, id: &str) -> R<bool> {
+    Ok(load::<bool>(s, "index", &format!("paused|{id}"))?.unwrap_or(false))
+}
+
+fn hidden_words(s: &dyn Store, id: &str) -> R<Vec<String>> {
+    Ok(load::<Vec<String>>(s, "index", &format!("hw|{id}"))?.unwrap_or_default())
+}
+
+/// People who liked the caller and are waiting for an answer, with what they
+/// liked and their note. Only the person who was liked ever sees this. Roses
+/// come first, then the newest. Likes whose note contains one of the caller's
+/// hidden words go to a separate list, like Hinge's Hidden Words.
+pub fn likes_you(s: &dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    let words: Vec<String> = hidden_words(s, &me)?.iter().map(|w| w.to_lowercase()).collect();
+    let mut found = Vec::new();
+    for from in list(s, "edges", &format!("in|{me}"))? {
+        let Some(edge) = load::<Edge>(s, "likes", &edge_key(&from, &me))? else { continue };
+        if edge.kind != EdgeKind::Like
+            || load::<Edge>(s, "likes", &edge_key(&me, &from))?.is_some()
+            || blocked_either_way(s, &me, &from)?
+            || is_demo(s, &from)?
+        {
+            continue;
+        }
+        let Some(profile) = load::<Profile>(s, "profiles", &from)? else { continue };
+        let note = edge.target.as_ref().map(|t| t.note.to_lowercase()).unwrap_or_default();
+        let hidden = !note.is_empty() && words.iter().any(|w| note.contains(w.as_str()));
+        found.push((edge.rose, edge.at, hidden, json!({
+            "person": public_view(s, &from, &profile, ctx.now_secs)?,
+            "liked": edge.target,
+            "rose": edge.rose,
+            "at": edge.at,
+        })));
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    found.truncate(LIKES_YOU_LIMIT);
+    let (hidden, shown): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.2);
+    let likes: Vec<Value> = shown.into_iter().map(|f| f.3).collect();
+    let hidden: Vec<Value> = hidden.into_iter().map(|f| f.3).collect();
+    let n = likes.len();
+    Ok(json!({ "likes": likes, "hidden": hidden, "custom": { "veil_op": "likes_you", "count": n.to_string() } }))
+}
+
+/// Undo the caller's most recent pass, so that person can show up again.
+pub fn rewind(s: &mut dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let key = format!("lastpass|{me}");
+    let Some(to) = load::<String>(s, "index", &key)? else {
+        return Err(VeilError::BadInput("there's nothing to undo".into()));
+    };
+    s.delete("index", key.as_bytes())?;
+    if matches!(load::<Edge>(s, "likes", &edge_key(&me, &to))?, Some(e) if e.kind == EdgeKind::Pass) {
+        s.delete("likes", edge_key(&me, &to).as_bytes())?;
+        list_remove(s, "edges", &format!("out|{me}"), &to)?;
+        list_remove(s, "edges", &format!("in|{to}"), &me)?;
+    }
+    let person = match load::<Profile>(s, "profiles", &to)? {
+        Some(p) if !blocked_either_way(s, &me, &to)? => Some(public_view(s, &to, &p, ctx.now_secs)?),
+        _ => None,
+    };
+    Ok(json!({ "person": person, "custom": { "veil_op": "rewind" } }))
+}
+
+/// The caller's own settings: pause, hidden words and whether today's rose is left.
+pub fn my_settings(s: &dyn Store, ctx: &Ctx) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let rose_left = load::<u64>(s, "index", &format!("rose|{me}"))? != Some(ctx.now_secs / DAY_SECS);
+    Ok(json!({
+        "paused": is_paused(s, &me)?,
+        "hidden_words": hidden_words(s, &me)?,
+        "rose_available": rose_left,
+        "custom": { "veil_op": "my_settings" },
+    }))
+}
+
+/// Change pause and/or hidden words. Paused people leave everyone's Discover
+/// but keep their matches and chats.
+pub fn save_settings(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    let v: Value = parse(input)?;
+    if let Some(p) = v.get("paused") {
+        let p = p.as_bool().ok_or_else(|| VeilError::BadInput("paused must be true or false".into()))?;
+        save(s, "index", &format!("paused|{me}"), &p)?;
+    }
+    if let Some(w) = v.get("hidden_words") {
+        let words: Vec<String> = serde_json::from_value(w.clone())
+            .map_err(|_| VeilError::BadInput("hidden_words must be a list of words".into()))?;
+        let mut clean: Vec<String> = Vec::new();
+        for w in words {
+            let w = w.trim().to_lowercase();
+            check_text("hidden word", &w, 1, 30)?;
+            if !clean.contains(&w) {
+                clean.push(w);
+            }
+        }
+        if clean.len() > MAX_HIDDEN_WORDS {
+            return Err(VeilError::BadInput(format!("at most {MAX_HIDDEN_WORDS} hidden words")));
+        }
+        save(s, "index", &format!("hw|{me}"), &clean)?;
+    }
+    Ok(json!({ "saved": true, "custom": { "veil_op": "save_settings" } }))
 }

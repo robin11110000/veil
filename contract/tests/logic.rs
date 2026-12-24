@@ -104,18 +104,100 @@ fn feed_shows_only_mutually_compatible_people_and_hides_private_fields() {
 }
 
 #[test]
-fn a_one_sided_like_is_never_revealed() {
+fn a_like_shows_only_in_the_liked_persons_likes_you() {
     let mut s = two_people();
+    logic::save_profile(&mut s, &ctx("meera"), &profile("Meera", "1997-01-01", "woman", &["man"])).unwrap();
     let r = logic::like(&mut s, &ctx("asha"), &like_bytes("ravi")).unwrap();
     assert_eq!(r["matched"], false);
 
-    // Ravi sees nothing that says Asha liked him.
-    let ravi_matches = logic::matches(&s, &ctx("ravi")).unwrap();
-    assert_eq!(ravi_matches["matches"].as_array().unwrap().len(), 0);
-    let ravi_feed = logic::feed(&s, &ctx("ravi")).unwrap();
-    assert!(!ravi_feed.to_string().contains("great shot"));
-    // Asha still appears to him exactly as before, so the like can't be inferred.
-    assert_eq!(ravi_feed["people"][0]["name"], "Asha");
+    // Ravi sees who liked him, what they liked and their note.
+    let ravi = logic::likes_you(&s, &ctx("ravi")).unwrap();
+    assert_eq!(ravi["likes"].as_array().unwrap().len(), 1);
+    assert_eq!(ravi["likes"][0]["person"]["name"], "Asha");
+    assert_eq!(ravi["likes"][0]["liked"]["note"], "great shot");
+    // It is not a match yet, and nobody else learns about it.
+    assert_eq!(logic::matches(&s, &ctx("ravi")).unwrap()["matches"].as_array().unwrap().len(), 0);
+    assert_eq!(logic::likes_you(&s, &ctx("meera")).unwrap()["likes"].as_array().unwrap().len(), 0);
+    assert_eq!(logic::likes_you(&s, &ctx("asha")).unwrap()["likes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn liking_back_from_likes_you_needs_no_target_and_clears_the_like() {
+    let mut s = two_people();
+    logic::like(&mut s, &ctx("asha"), &like_bytes("ravi")).unwrap();
+    let back = serde_json::to_vec(&json!({ "to": id("asha") })).unwrap();
+    let r = logic::like(&mut s, &ctx("ravi"), &back).unwrap();
+    assert_eq!(r["matched"], true);
+    assert_eq!(logic::likes_you(&s, &ctx("ravi")).unwrap()["likes"].as_array().unwrap().len(), 0);
+    // A first like still has to point at something.
+    logic::save_profile(&mut s, &ctx("meera"), &profile("Meera", "1997-01-01", "woman", &["man"])).unwrap();
+    let bare = serde_json::to_vec(&json!({ "to": id("ravi") })).unwrap();
+    assert!(logic::like(&mut s, &ctx("meera"), &bare).is_err());
+}
+
+#[test]
+fn removing_a_like_hides_it_and_blocking_hides_it_too() {
+    let mut s = two_people();
+    logic::like(&mut s, &ctx("asha"), &like_bytes("ravi")).unwrap();
+    logic::pass(&mut s, &ctx("ravi"), &serde_json::to_vec(&json!({ "to": id("asha") })).unwrap()).unwrap();
+    assert_eq!(logic::likes_you(&s, &ctx("ravi")).unwrap()["likes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn one_rose_a_day_and_roses_come_first() {
+    let mut s = two_people();
+    logic::save_profile(&mut s, &ctx("meera"), &profile("Meera", "1997-01-01", "woman", &["man"])).unwrap();
+    logic::like(&mut s, &ctx("meera"), &like_bytes("ravi")).unwrap();
+    let rose = serde_json::to_vec(&json!({ "to": id("ravi"), "rose": true, "target": { "kind": "prompt", "index": 0, "note": "" } })).unwrap();
+    logic::like(&mut s, &ctx("asha"), &rose).unwrap();
+    let likes = logic::likes_you(&s, &ctx("ravi")).unwrap();
+    assert_eq!(likes["likes"][0]["person"]["name"], "Asha");
+    assert_eq!(likes["likes"][0]["rose"], true);
+    assert_eq!(logic::my_settings(&s, &ctx("asha")).unwrap()["rose_available"], false);
+
+    logic::save_profile(&mut s, &ctx("dev"), &profile("Dev", "1995-01-01", "man", &["woman"])).unwrap();
+    let again = serde_json::to_vec(&json!({ "to": id("dev"), "rose": true, "target": { "kind": "photo", "index": 0, "note": "" } })).unwrap();
+    assert!(logic::like(&mut s, &ctx("asha"), &again).is_err());
+    let tomorrow = Ctx { caller: Some(b"asha".to_vec()), delegated: false, now_secs: NOW + 86_400 };
+    assert!(logic::like(&mut s, &tomorrow, &again).is_ok());
+}
+
+#[test]
+fn rewind_brings_back_the_last_pass_once() {
+    let mut s = two_people();
+    logic::pass(&mut s, &ctx("asha"), &serde_json::to_vec(&json!({ "to": id("ravi") })).unwrap()).unwrap();
+    assert_eq!(feed_of(&s, "asha").len(), 0);
+    let r = logic::rewind(&mut s, &ctx("asha")).unwrap();
+    assert_eq!(r["person"]["name"], "Ravi");
+    assert_eq!(feed_of(&s, "asha").len(), 1);
+    assert!(logic::rewind(&mut s, &ctx("asha")).is_err());
+}
+
+#[test]
+fn paused_people_leave_discover_but_keep_matches() {
+    let mut s = two_people();
+    logic::like(&mut s, &ctx("asha"), &like_bytes("ravi")).unwrap();
+    logic::like(&mut s, &ctx("ravi"), &like_bytes("asha")).unwrap();
+    logic::save_profile(&mut s, &ctx("meera"), &profile("Meera", "1997-01-01", "woman", &["man"])).unwrap();
+    logic::save_settings(&mut s, &ctx("meera"), br#"{"paused":true}"#).unwrap();
+    assert!(feed_of(&s, "ravi").iter().all(|p| p["name"] != "Meera"));
+    logic::save_settings(&mut s, &ctx("asha"), br#"{"paused":true}"#).unwrap();
+    assert_eq!(logic::matches(&s, &ctx("ravi")).unwrap()["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(logic::my_settings(&s, &ctx("asha")).unwrap()["paused"], true);
+    logic::save_settings(&mut s, &ctx("meera"), br#"{"paused":false}"#).unwrap();
+    assert!(feed_of(&s, "ravi").iter().any(|p| p["name"] == "Meera"));
+}
+
+#[test]
+fn hidden_words_move_likes_with_those_words_aside() {
+    let mut s = two_people();
+    logic::save_settings(&mut s, &ctx("ravi"), br#"{"hidden_words":["Shot"," shot ","rude"]}"#).unwrap();
+    assert_eq!(logic::my_settings(&s, &ctx("ravi")).unwrap()["hidden_words"], json!(["shot", "rude"]));
+    logic::like(&mut s, &ctx("asha"), &like_bytes("ravi")).unwrap();
+    let r = logic::likes_you(&s, &ctx("ravi")).unwrap();
+    assert_eq!(r["likes"].as_array().unwrap().len(), 0);
+    assert_eq!(r["hidden"][0]["person"]["name"], "Asha");
+    assert!(logic::save_settings(&mut s, &ctx("ravi"), br#"{"hidden_words":[""]}"#).is_err());
 }
 
 #[test]

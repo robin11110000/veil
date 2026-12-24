@@ -76,6 +76,18 @@ mod guest {
         fn my_profile(_req: GenericInput) -> Result<Vec<u8>, String> {
             finish("my_profile", logic::my_profile(&Kv::new(), &ctx()))
         }
+        fn likes_you(_req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("likes_you", logic::likes_you(&Kv::new(), &ctx()))
+        }
+        fn rewind(_req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("rewind", logic::rewind(&mut Kv::new(), &ctx()))
+        }
+        fn my_settings(_req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("my_settings", logic::my_settings(&Kv::new(), &ctx()))
+        }
+        fn save_settings(req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("save_settings", logic::save_settings(&mut Kv::new(), &ctx(), input(&req)))
+        }
         fn feed(_req: GenericInput) -> Result<Vec<u8>, String> {
             finish("feed", logic::feed(&Kv::new(), &ctx()))
         }

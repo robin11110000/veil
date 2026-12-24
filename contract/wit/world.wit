@@ -1,7 +1,7 @@
 // Host packages in wit/deps are vendored from the Terminal 3 agent-vault-starter
 // (Trinity release testnet-v1.0.12: host:interfaces@2.4.0, host:tenant@2.0.0).
 // Re-vendor them from the release you deploy to if it changes.
-package z:veil@0.3.0;
+package z:veil@0.4.0;
 
 // tenant-base only: no HTTP import, so nothing a user stores can leave the
 // enclave through this contract. Every reply is built by the functions below.
@@ -26,11 +26,19 @@ interface contracts {
   my-profile:     func(req: generic-input) -> result<list<u8>, string>;
   // Up to 10 people the caller and the other person are both open to.
   feed:           func(req: generic-input) -> result<list<u8>, string>;
-  // Like one photo or prompt of someone. Matches only if they liked the caller too.
+  // Like one photo or prompt of someone (optionally with a rose). Matches if they liked the caller too.
   like:           func(req: generic-input) -> result<list<u8>, string>;
   // Hide someone from the caller's feed.
   pass:           func(req: generic-input) -> result<list<u8>, string>;
-  // The caller's matches. One-sided likes are never returned, to anyone.
+  // People who liked the caller and await an answer (only the liked person sees them).
+  likes-you:      func(req: generic-input) -> result<list<u8>, string>;
+  // Undo the caller's last pass.
+  rewind:         func(req: generic-input) -> result<list<u8>, string>;
+  // The caller's pause, hidden words and rose for today.
+  my-settings:    func(req: generic-input) -> result<list<u8>, string>;
+  // Change pause and hidden words.
+  save-settings:  func(req: generic-input) -> result<list<u8>, string>;
+  // The caller's matches. One-sided likes are never shown to anyone else.
   matches:        func(req: generic-input) -> result<list<u8>, string>;
   // Send a message to a match.
   send-message:   func(req: generic-input) -> result<list<u8>, string>;
