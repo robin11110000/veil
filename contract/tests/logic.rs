@@ -218,7 +218,9 @@ fn stats_counts_profiles_and_reveals_nothing_else() {
     let mut s = two_people();
     let v = logic::stats(&s).unwrap();
     assert_eq!(v["profiles"], 2);
-    assert_eq!(v.as_object().unwrap().len(), 2, "only profiles + custom");
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["custom", "demo", "profiles", "verified"], "aggregate counts only");
     logic::delete_account(&mut s, &ctx("asha")).unwrap();
     assert_eq!(logic::stats(&s).unwrap()["profiles"], 1);
 }
