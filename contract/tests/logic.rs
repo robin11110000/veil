@@ -304,7 +304,7 @@ fn details_and_dealbreakers_are_validated() {
 
 /// A fake 128-value face fingerprint: same `seed` = same face, small `jitter` = same face, new photo.
 fn face(seed: u32, jitter: f32) -> Vec<f32> {
-    (0..128u32).map(|i| (((i * 7 + seed * 13) % 17) as f32) / 170.0 + jitter * ((i % 3) as f32 - 1.0)).collect()
+    (0..128u32).map(|i| (((i * 7 + seed * 13) % 17) as f32) / 2.0 + jitter * ((i % 3) as f32 - 1.0)).collect()
 }
 
 fn verify_bytes(selfie: Vec<f32>, photos: Vec<Vec<f32>>, live: bool) -> Vec<u8> {
