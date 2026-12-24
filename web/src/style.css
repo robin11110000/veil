@@ -331,3 +331,10 @@ textarea { resize: none; line-height: 1.45; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.good { background: var(--good); }
 #toast.bad { background: var(--bad); }
+
+/* ---- code screen & Google ---- */
+.resend-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 18px; }
+.link-btn { background: none; border: 0; padding: 6px 0; font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); cursor: pointer; }
+.link-btn:disabled { color: #a39aa8; cursor: default; font-weight: 500; }
+.btn.ghost-light { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.22); display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
+.btn.ghost-light svg { width: 18px; height: 18px; }

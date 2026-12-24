@@ -3,6 +3,7 @@ import "@fontsource-variable/inter";
 import "./style.css";
 import * as t3 from "./t3.js";
 import { cleanPhoto } from "./photo.js";
+import { googleEnabled, googleIdToken, emailInToken } from "./google.js";
 
 // ================================================================== setup
 
@@ -104,6 +105,7 @@ const P = {
   cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 2.5v3M14 2.5v3M10 18.5v3M14 18.5v3M2.5 10h3M2.5 14h3M18.5 10h3M18.5 14h3"/>',
   out: '<path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14M10 16.5L5.5 12 10 7.5M5.5 12h10"/>',
   trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+  google: '<path d="M20.5 12.2c0-.6 0-1.2-.2-1.8H12v3.4h4.8a4.2 4.2 0 0 1-1.8 2.7v2.2h2.9c1.7-1.6 2.6-3.9 2.6-6.5z"/><path d="M12 21c2.4 0 4.4-.8 5.9-2.2L15 16.6c-.8.6-1.8.9-3 .9-2.3 0-4.3-1.6-5-3.7H4v2.3A9 9 0 0 0 12 21z"/><path d="M7 13.8a5.4 5.4 0 0 1 0-3.5V8H4a9 9 0 0 0 0 8.1z"/><path d="M12 6.6c1.3 0 2.5.5 3.4 1.3l2.6-2.6A9 9 0 0 0 4 8l3 2.3c.7-2.1 2.7-3.7 5-3.7z"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
 };
 const I = (name, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24">${P[name] ?? ""}</svg>`;
@@ -211,29 +213,63 @@ function welcome() {
             ${promise("lock", "You choose what shows", "Religion, politics, plans: sealed unless you share them.")}
           </div>
           <button class="btn light" id="start">Create account</button>
+          ${googleEnabled() ? `<button class="btn ghost-light" id="google">${I("google")} Continue with Google</button>` : ""}
           <button class="btn clear" id="signin" style="margin-top:4px">I already have an account</button>
         </div>
       </div>
     </div>`);
   $("#start").onclick = emailStep;
   $("#signin").onclick = emailStep;
+  if (googleEnabled()) $("#google").onclick = googleStep;
 }
 
-function emailStep() {
+// Google's button has to be tapped by the person themselves, so it lives in a sheet.
+function googleSheet(title, text) {
+  let close;
+  const token = (nonce) => new Promise((resolve, reject) => {
+    close = sheet(`
+      <h2>${title}</h2>
+      <p class="muted">${text}</p>
+      <div id="gbtn" style="display:flex;justify-content:center;min-height:44px;margin:18px 0 8px"></div>
+      <button class="btn clear" id="gcancel">Cancel</button>`, (el, c) => {
+      $("#gcancel", el).onclick = () => { c(); reject(new Error("Google sign-in was cancelled.")); };
+      googleIdToken(nonce, $("#gbtn", el)).then((t) => { c(); resolve(t); }, (e) => { c(); reject(e); });
+    });
+  });
+  return { token, close: () => close?.() };
+}
+
+async function googleStep() {
+  const g = googleSheet("Continue with Google", "Google only tells Terminal 3's enclave your verified email. Veil gets no contacts, no profile and no access to your Google account.");
+  try {
+    await t3.signInGoogle(g.token);
+    screen(loadingHtml("Setting up your account…"));
+    if (!(await t3.ensureCredits())) return creditsScreen("your Google email");
+    await afterSignIn();
+  } catch (err) {
+    g.close();
+    if (!/cancelled/.test(err.message)) toast(`Google sign-in failed: ${err.message ?? err}`, "bad");
+    welcome();
+  }
+}
+
+function emailStep(prefill = "") {
+  if (typeof prefill !== "string") prefill = "";
   screen(`
     <div class="wizard">
       <div class="wiz-top"><button class="icon-btn" id="back" aria-label="Back">${I("back")}</button></div>
       <div class="body">
         <div class="step-icon">${I("mail")}</div>
         <h1>What's your email?</h1>
-        <p class="muted">We'll send a one-time code. No password, no phone number, no social login.</p>
-        <input id="email" class="big-input" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" />
+        <p class="muted">We'll send a one-time code. No password and no phone number.</p>
+        <input id="email" class="big-input" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="${esc(prefill)}" />
         <p class="fine" style="text-align:left;margin-top:18px">Your phone checks the enclave's hardware attestation before anything is sent.</p>
       </div>
       <div class="foot"><button class="btn primary" id="next">Send code</button></div>
     </div>`);
   $("#back").onclick = welcome;
   const input = $("#email");
+  resends = 0;
   input.focus();
   const submit = async () => {
     const email = input.value.trim();
@@ -245,33 +281,64 @@ function emailStep() {
       if (!(await t3.ensureCredits())) return creditsScreen(email);
       await afterSignIn();
     } catch (err) {
+      resends = 0;
+      if (/CHANGE_EMAIL/.test(err.message)) return emailStep(email);
       console.error(err);
       toast(`Sign-in failed: ${err.message ?? err}`, "bad");
-      emailStep();
+      emailStep(email);
     }
   };
   $("#next").onclick = submit;
   input.onkeydown = (e) => e.key === "Enter" && submit();
 }
 
+let resends = 0;
+const RESEND_WAIT = 30;
+
 function codeStep(email) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     screen(`
       <div class="wizard">
-        <div class="wiz-top"></div>
+        <div class="wiz-top"><button class="icon-btn" id="back" aria-label="Use a different email">${I("back")}</button></div>
         <div class="body">
           <div class="step-icon">${I("key")}</div>
           <h1>Enter your code</h1>
-          <p class="muted">Sent to <b style="color:var(--ink)">${esc(email)}</b></p>
+          <p class="muted">${resends ? "We sent a new code to" : "Sent to"} <b style="color:var(--ink)">${esc(email)}</b></p>
           <input id="code" class="otp big-input" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="000000" />
+          <div class="resend-row">
+            <button class="link-btn" id="resend" disabled>Resend code in <span id="wait">${RESEND_WAIT}</span>s</button>
+            <button class="link-btn" id="other">Use a different email</button>
+          </div>
+          <p class="fine" style="text-align:left;margin-top:14px">Can't find it? Check spam or promotions. Codes expire after a few minutes.</p>
         </div>
         <div class="foot"><button class="btn primary" id="verify">Continue</button></div>
       </div>`);
     const input = $("#code");
+    const resend = $("#resend");
     input.focus();
+    let left = RESEND_WAIT;
+    const timer = setInterval(() => {
+      left -= 1;
+      if (!document.body.contains(resend)) return clearInterval(timer);
+      if (left > 0) return ($("#wait").textContent = left);
+      clearInterval(timer);
+      resend.disabled = false;
+      resend.textContent = "Resend code";
+    }, 1000);
+    const leave = (why) => { clearInterval(timer); reject(new Error(why)); };
+    resend.onclick = () => {
+      resends += 1;
+      resend.disabled = true;
+      resend.textContent = "Sending a new code…";
+      leave(t3.RESEND);
+    };
+    const other = () => { resends = 0; leave("CHANGE_EMAIL"); };
+    $("#other").onclick = other;
+    $("#back").onclick = other;
     const submit = () => {
       const code = input.value.replace(/\s/g, "");
       if (code.length < 4) return;
+      clearInterval(timer);
       busy($("#verify"), true, "Verifying…");
       resolve(code);
     };
@@ -1089,6 +1156,25 @@ function profileScreen(view = "edit") {
 
 // ================================================================== vault
 
+const googleKey = () => `veil.google.${t3.myDid()}`;
+const googleLinked = () => localStorage.getItem(googleKey()) === "1";
+
+async function linkGoogleFlow() {
+  if (googleLinked()) return toast("Google is already linked. You can use it next time you sign in.", "good");
+  let picked = "";
+  const g = googleSheet("Link Google", "Pick the Google account with the same email you use on Veil. After that you can sign in with either. Veil gets no access to your Google account.");
+  try {
+    const ok = await t3.linkGoogle(async (nonce) => { const t = await g.token(nonce); picked = emailInToken(t); return t; });
+    if (!ok) return toast(`${picked || "That Google account"} isn't the email on this account, so it can't be linked. Pick the Google account with the same email.`, "bad");
+    localStorage.setItem(googleKey(), "1");
+    toast("Google linked. Use “Continue with Google” next time.", "good");
+    privacyScreen();
+  } catch (err) {
+    g.close();
+    if (!/cancelled/.test(err.message)) toast(`Couldn't link Google: ${err.message ?? err}`, "bad");
+  }
+}
+
 async function privacyScreen() {
   const fact = (cls, icon, title, text) => `<div class="fact ${cls}">${I(icon)}<div><b>${title}</b><span>${text}</span></div></div>`;
   screen(`
@@ -1106,11 +1192,17 @@ async function privacyScreen() {
         ${fact("", "key", "Your ID (DID)", `<span class="mono">${esc(t3.myDid() ?? "")}</span>`)}
         ${fact("", "cpu", "Credits", '<span class="mono" id="bal">checking…</span>')}
       </div>
+      ${googleEnabled() ? `<div class="section-title">Sign-in methods</div>
+      <div class="section">
+        ${fact("", "mail", "Email code", "Always on. It's how your account was made.")}
+        <button class="section-row" id="glink">${I("google")}<span class="grow">${googleLinked() ? "Google linked" : "Link Google account"}</span>${googleLinked() ? I("check") : I("chev")}</button>
+      </div>` : ""}
       <div class="section">
         <button class="section-row" id="out">${I("out")}<span class="grow">Sign out</span></button>
         <button class="section-row" id="del" style="color:var(--bad)">${I("trash")}<span class="grow">Delete my account</span></button>
       </div>
     </div>`, { tab: "privacy" });
+  if (googleEnabled()) $("#glink").onclick = linkGoogleFlow;
   $("#out").onclick = () => { t3.signOut(); Object.assign(state, { profile: null, verified: false, feed: [], matches: [] }); welcome(); };
   $("#del").onclick = () => sheet(`
       <h2>Delete everything?</h2>

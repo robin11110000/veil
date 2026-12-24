@@ -11,6 +11,7 @@ import {
   setNodeUrl,
   loadWasmComponent,
   createEmailOtpAuthInput,
+  createOidcAuthInput,
   resolveTrustAnchor,
   setEnvironment,
   getContractVersion,
@@ -38,17 +39,7 @@ export const isMock = () => !!MOCK;
 export const configured = () => MOCK || /^z:[0-9a-f]+:veil$/i.test(CONTRACT);
 export const myDid = () => did;
 
-/**
- * Open an attested session and sign in with an emailed one-time code.
- * `askCode` is called once the node has sent the code; it resolves to what
- * the person typed.
- */
-export async function signIn(email, askCode) {
-  if (MOCK) {
-    await askCode();
-    did = "did:t3n:mock";
-    return did;
-  }
+async function openSession() {
   setEnvironment(ENV);
   setNodeUrl(NODE);
   const c = new T3nClient({
@@ -57,13 +48,85 @@ export async function signIn(email, askCode) {
     wasmComponent: await loadWasmComponent(),
   });
   await c.handshake();
-  const result = await c.authenticate(
-    createEmailOtpAuthInput({ email, getOtpCode: askCode, locale: navigator.language }),
-  );
-  did = typeof result === "string" ? result : result?.value;
+  return c;
+}
+
+const didOf = (r) => (typeof r === "string" ? r : r?.value);
+
+async function finish(c, result) {
+  did = didOf(result);
   client = c;
   version = await getContractVersion(NODE, CONTRACT);
   return did;
+}
+
+/** Thrown out of a code prompt when the person asks for a new code. */
+export const RESEND = "RESEND_CODE";
+
+/**
+ * Open an attested session and sign in with an emailed one-time code.
+ * `askCode` is called once the node has sent the code; it resolves to what
+ * the person typed, or rejects with RESEND to have a fresh code sent.
+ */
+export async function signIn(email, askCode) {
+  for (;;) {
+    try {
+      if (MOCK) {
+        await askCode();
+        did = "did:t3n:mock";
+        return did;
+      }
+      const c = await openSession();
+      const result = await c.authenticate(
+        createEmailOtpAuthInput({ email, getOtpCode: askCode, locale: navigator.language }),
+      );
+      return await finish(c, result);
+    } catch (e) {
+      if (String(e?.message ?? e).includes(RESEND)) continue; // start over: the node mails a new code
+      throw new Error(friendlyAuthError(e));
+    }
+  }
+}
+
+function friendlyAuthError(e) {
+  const msg = String(e?.message ?? e);
+  const wait = Number(e?.retryAfterSecs ?? /retry_after_secs=(\d+)/.exec(msg)?.[1] ?? 0);
+  if (e?.reason === "send_cap_exceeded" || /send_cap_exceeded/.test(msg)) return "Too many codes sent to this email today. Try again later.";
+  if (wait || /cooldown_active/.test(msg)) return `Please wait ${wait || 60} seconds before asking for another code.`;
+  if (/otp|code/i.test(msg) && /invalid|wrong|mismatch|expired/i.test(msg)) return "That code didn't work. Check it, or send a new one.";
+  return msg;
+}
+
+/**
+ * Sign in with Google. The enclave issues a nonce, Google signs it into the
+ * ID token, and the enclave checks both. An account first made with an email
+ * code resolves to the same account when the Google address is the same.
+ */
+export async function signInGoogle(getIdToken) {
+  if (MOCK) {
+    await getIdToken("mock-nonce");
+    did = "did:t3n:mock";
+    return did;
+  }
+  const c = await openSession();
+  const result = await c.authenticate(createOidcAuthInput({ provider: "google", getIdToken }));
+  return await finish(c, result);
+}
+
+/**
+ * Link Google to the signed-in account. Terminal 3 keys an account on its
+ * verified email, so the Google account links when it proves the same
+ * address; we check that by signing in with it on a separate session and
+ * comparing the account it resolves to. Returns true when they match.
+ */
+export async function linkGoogle(getIdToken) {
+  if (MOCK) {
+    await getIdToken("mock-nonce");
+    return true;
+  }
+  const c = await openSession();
+  const other = didOf(await c.authenticate(createOidcAuthInput({ provider: "google", getIdToken })));
+  return other === did;
 }
 
 export function signOut() {
