@@ -1176,7 +1176,6 @@ async function linkGoogleFlow() {
 }
 
 async function privacyScreen() {
-  const compare = (icon, title, them, us) => `<div class="compare">${I(icon)}<div><b>${title}</b><span class="them">Other apps: ${them}</span><span class="us">Veil: ${us}</span></div></div>`;
   const fact = (cls, icon, title, text) => `<div class="fact ${cls}">${I(icon)}<div><b>${title}</b><span>${text}</span></div></div>`;
   screen(`
     <div class="pad">
@@ -1187,18 +1186,6 @@ async function privacyScreen() {
         ${fact("sealed", "lock", "Sealed, used only for matching", "Birthday, who you're open to, age range, hidden details, filters and dealbreakers, your face fingerprint.")}
         ${fact("sealed", "heart", "Never revealed", "Who you liked (unless mutual), who you skipped, blocked or reported.")}
         ${fact("never", "shield", "Never collected", "GPS, contacts, ad ID, device fingerprint, photo metadata, camera images, ID documents. No analytics or ad SDKs.")}
-      </div>
-      <div class="section-title">How Veil is different</div>
-      <p class="fine" style="text-align:left;margin:-4px 2px 10px">From a code teardown of a leading dating app.</p>
-      <div class="section">
-        ${compare("pin", "Your location", "Read Wi-Fi networks, cell towers, Bluetooth and GPS, often through a fraud-scoring company.", "You type a city. That's all we know.")}
-        ${compare("phone", "Your phone", "Fingerprint the device and check which other apps you have installed.", "Can't see your phone, your apps or your device ID.")}
-        ${compare("eye", "What you do", "Log every screen, tap and scroll, and screenshots you take, some of it before you even sign up.", "No tracking of any kind. Nothing is logged.")}
-        ${compare("sparkle", "What they guess", "Infer traits about you, score your answers and rank you with hidden numbers.", "No guessing and no hidden scores. Only what you choose to share is used.")}
-        ${compare("chat", "Your messages", "Scan your messages on their servers.", "Sealed in the enclave. Nobody reads them, including us.")}
-        ${compare("users", "Your contacts", "Upload names, numbers and emails from your contacts.", "Never asks for your contacts.")}
-        ${compare("face", "Your face", "Upload face scans to a verification company.", "Checked on your phone. Only a number fingerprint is kept, sealed.")}
-        ${compare("key", "Prices", "Show different people different prices.", "Free, and the same for everyone.")}
       </div>
       <div class="section-title">Your session</div>
       <div class="section">
