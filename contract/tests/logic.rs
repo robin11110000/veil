@@ -299,3 +299,119 @@ fn details_and_dealbreakers_are_validated() {
         assert!(matches!(logic::save_profile(&mut s, &ctx("asha"), &p), Err(VeilError::BadInput(_))), "accepted {extra}");
     }
 }
+
+// ---------------------------------------------------------------- faces & demo
+
+/// A fake 128-value face fingerprint: same `seed` = same face, small `jitter` = same face, new photo.
+fn face(seed: u32, jitter: f32) -> Vec<f32> {
+    (0..128u32).map(|i| (((i * 7 + seed * 13) % 17) as f32) / 170.0 + jitter * ((i % 3) as f32 - 1.0)).collect()
+}
+
+fn verify_bytes(selfie: Vec<f32>, photos: Vec<Vec<f32>>, live: bool) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "selfie": selfie, "photos": photos, "live": live })).unwrap()
+}
+
+fn feed_of(s: &Mem, who: &str) -> Vec<Value> {
+    logic::feed(s, &ctx(who)).unwrap()["people"].as_array().unwrap().clone()
+}
+
+#[test]
+fn similarity_matches_the_phone_library_formula() {
+    let a = face(1, 0.0);
+    assert_eq!(logic::face_similarity(&a, &a), 1.0);
+    assert!(logic::face_similarity(&a, &face(1, 0.002)) >= logic::PHOTO_MATCH);
+    assert!(logic::face_similarity(&a, &face(5, 0.0)) < logic::PHOTO_MATCH);
+    assert_eq!(logic::face_similarity(&a, &a[..64]), 0.0);
+}
+
+#[test]
+fn a_selfie_matching_your_photos_earns_the_badge_others_see() {
+    let mut s = two_people();
+    let res = logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(1, 0.002), vec![face(1, 0.0), vec![]], true)).unwrap();
+    assert_eq!(res["verified"], true);
+    assert_eq!(logic::my_profile(&s, &ctx("asha")).unwrap()["verified"], true);
+    let seen = feed_of(&s, "ravi");
+    assert_eq!(seen[0]["verified"], true);
+    // The fingerprint itself never leaves.
+    assert!(!serde_json::to_string(&seen).unwrap().contains("template"));
+}
+
+#[test]
+fn a_selfie_that_does_not_match_or_is_not_live_is_refused() {
+    let mut s = two_people();
+    let err = logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(9, 0.0), vec![face(1, 0.0), face(1, 0.0)], true)).unwrap_err();
+    assert!(err.to_string().contains("doesn't match"));
+    let err = logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(1, 0.0), vec![face(1, 0.0), face(1, 0.0)], false)).unwrap_err();
+    assert!(err.to_string().contains("liveness"));
+    let err = logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(1, 0.0), vec![face(1, 0.0)], true)).unwrap_err();
+    assert!(err.to_string().contains("one fingerprint per profile photo"));
+    assert_eq!(feed_of(&s, "ravi")[0]["verified"], false);
+}
+
+#[test]
+fn the_same_face_cannot_verify_a_second_account() {
+    let mut s = two_people();
+    logic::save_profile(&mut s, &ctx("asha2"), &profile("Asha", "1998-04-10", "woman", &["man"])).unwrap();
+    logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(1, 0.0), vec![face(1, 0.0), face(1, 0.0)], true)).unwrap();
+    let err = logic::verify_face(&mut s, &ctx("asha2"), &verify_bytes(face(1, 0.001), vec![face(1, 0.0), face(1, 0.0)], true)).unwrap_err();
+    assert!(err.to_string().contains("another Veil account"));
+    // A different person verifies fine.
+    logic::verify_face(&mut s, &ctx("ravi"), &verify_bytes(face(5, 0.0), vec![face(5, 0.0), face(5, 0.0)], true)).unwrap();
+    assert_eq!(logic::stats(&s).unwrap()["verified"], 2);
+}
+
+#[test]
+fn changing_photos_lapses_the_badge_and_deleting_removes_the_face() {
+    let mut s = two_people();
+    logic::verify_face(&mut s, &ctx("asha"), &verify_bytes(face(1, 0.0), vec![face(1, 0.0), face(1, 0.0)], true)).unwrap();
+    let mut p: Value = serde_json::from_slice(&profile("Asha", "1998-04-10", "woman", &["man"])).unwrap();
+    p["photos"] = json!(["data:image/jpeg;base64,BBBB"]);
+    logic::save_profile(&mut s, &ctx("asha"), &serde_json::to_vec(&p).unwrap()).unwrap();
+    assert_eq!(feed_of(&s, "ravi")[0]["verified"], false);
+    logic::delete_account(&mut s, &ctx("asha")).unwrap();
+    assert_eq!(logic::stats(&s).unwrap()["verified"], 0);
+    // Her face no longer blocks a fresh account.
+    logic::save_profile(&mut s, &ctx("asha3"), &profile("Asha", "1998-04-10", "woman", &["man"])).unwrap();
+    logic::verify_face(&mut s, &ctx("asha3"), &verify_bytes(face(1, 0.0), vec![face(1, 0.0), face(1, 0.0)], true)).unwrap();
+}
+
+fn demo_seed(names: &[&str]) -> Vec<u8> {
+    let profiles: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            let mut p: Value = serde_json::from_slice(&profile(n, "1995-01-01", "woman", &["man", "woman", "nonbinary"])).unwrap();
+            p["age_max"] = json!(99);
+            p
+        })
+        .collect();
+    serde_json::to_vec(&json!({ "profiles": profiles })).unwrap()
+}
+
+#[test]
+fn only_the_operator_seeds_demo_profiles_which_are_labelled_and_listed_last() {
+    let mut s = two_people();
+    let tenant = b"operator";
+    assert_eq!(logic::seed_demo(&mut s, &ctx("ravi"), tenant, &demo_seed(&["Demo"])).unwrap_err(), VeilError::NotAllowed);
+    logic::seed_demo(&mut s, &ctx("operator"), tenant, &demo_seed(&["Mira", "Zoya"])).unwrap();
+    let seen = feed_of(&s, "ravi");
+    let names: Vec<&str> = seen.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Asha", "Mira", "Zoya"]);
+    assert_eq!(seen[0]["demo"], false);
+    assert_eq!(seen[1]["demo"], true);
+    let st = logic::stats(&s).unwrap();
+    assert_eq!((st["profiles"].as_u64(), st["demo"].as_u64()), (Some(2), Some(2)));
+}
+
+#[test]
+fn demo_profiles_like_back_and_reseeding_cleans_up() {
+    let mut s = two_people();
+    logic::seed_demo(&mut s, &ctx("operator"), b"operator", &demo_seed(&["Mira"])).unwrap();
+    let mira = feed_of(&s, "ravi").into_iter().find(|p| p["name"] == "Mira").unwrap();
+    let like = serde_json::to_vec(&json!({ "to": mira["id"], "target": { "kind": "photo", "index": 0, "note": "" } })).unwrap();
+    assert_eq!(logic::like(&mut s, &ctx("ravi"), &like).unwrap()["matched"], true);
+    assert_eq!(logic::matches(&s, &ctx("ravi")).unwrap()["matches"].as_array().unwrap().len(), 1);
+    logic::seed_demo(&mut s, &ctx("operator"), b"operator", &demo_seed(&[])).unwrap();
+    assert!(logic::matches(&s, &ctx("ravi")).unwrap()["matches"].as_array().unwrap().is_empty());
+    let baseline = two_people().entries();
+    assert_eq!(s.entries(), baseline);
+}

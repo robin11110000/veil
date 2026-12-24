@@ -21,13 +21,21 @@
 //! - `matches`:  id -> JSON list of MatchEntry
 //! - `chats`:    "<pair>|n" -> message count, "<pair>|<i>" -> Message JSON
 //! - `reports`:  "<reporter>|<target>" -> Report JSON
+//! - `faces`:    id -> FaceRecord (a face fingerprint, never a photo),
+//!               "all" -> JSON list of verified ids
+//!
+//! Face verification: the phone runs a liveness check (turn, blink) and turns
+//! the live selfie and each profile photo into face fingerprints. Only the
+//! fingerprints come here. The enclave decides: the selfie must match the
+//! profile photos, and must not match a face already verified on another
+//! account. No function ever returns a fingerprint, to anyone.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
-pub const MAP_TAILS: &[&str] = &["profiles", "index", "likes", "edges", "matches", "chats", "reports"];
+pub const MAP_TAILS: &[&str] = &["profiles", "index", "likes", "edges", "matches", "chats", "reports", "faces"];
 
 const FEED_LIMIT: usize = 10;
 const MESSAGES_PAGE: u64 = 50;
@@ -36,6 +44,13 @@ const MAX_PHOTO_BYTES: usize = 300_000;
 const MAX_PROMPTS: usize = 3;
 const MAX_MESSAGE_CHARS: usize = 1000;
 const MAX_NOTE_CHARS: usize = 200;
+const FACE_DIM_MIN: usize = 64;
+const FACE_DIM_MAX: usize = 1024;
+/// Selfie vs. own profile photo: at least this similar (0..1).
+pub const PHOTO_MATCH: f64 = 0.5;
+/// Selfie vs. a face verified on another account: this similar means the same person.
+pub const DUPLICATE_MATCH: f64 = 0.6;
+const MAX_DEMO: usize = 20;
 
 // ---------------------------------------------------------------- storage
 
@@ -62,6 +77,7 @@ pub enum VeilError {
     NoProfile,
     NotFound,
     NotMatched,
+    NotAllowed,
     Storage(String),
 }
 
@@ -74,6 +90,7 @@ impl fmt::Display for VeilError {
             Self::NoProfile => f.write_str("create your profile first"),
             Self::NotFound => f.write_str("that person is not on Veil"),
             Self::NotMatched => f.write_str("you can only do this with a match"),
+            Self::NotAllowed => f.write_str("only the Veil operator can do this"),
             Self::Storage(why) => write!(f, "storage error: {why}"),
         }
     }
@@ -171,6 +188,19 @@ pub struct PublicView {
     pub prompts: Vec<Prompt>,
     /// Only the vitals the owner chose to show.
     pub vitals: BTreeMap<String, String>,
+    /// Passed the face check against these exact photos.
+    pub verified: bool,
+    /// A sample profile added by the operator, labelled as such in the app.
+    pub demo: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FaceRecord {
+    pub template: Vec<f32>,
+    /// Fingerprint of the profile photos the face was checked against. If the
+    /// photos change, the badge lapses until the person verifies again.
+    pub photos_fp: String,
+    pub at: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,8 +449,8 @@ pub fn validate_profile(p: &Profile, now_secs: u64) -> R<()> {
     Ok(())
 }
 
-fn public_view(id: &str, p: &Profile, now_secs: u64) -> PublicView {
-    PublicView {
+fn public_view(s: &dyn Store, id: &str, p: &Profile, now_secs: u64) -> R<PublicView> {
+    Ok(PublicView {
         id: id.to_string(),
         name: p.name.clone(),
         age: age_on(&p.birth_date, now_secs).unwrap_or(0),
@@ -434,7 +464,54 @@ fn public_view(id: &str, p: &Profile, now_secs: u64) -> PublicView {
             .filter(|(k, _)| p.show.iter().any(|s| s == *k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        verified: is_verified(s, id, p)?,
+        demo: is_demo(s, id)?,
+    })
+}
+
+// ---------------------------------------------------------------- faces
+
+/// FNV-1a over the photos, so a changed photo set is noticed without storing it twice.
+fn photos_fingerprint(photos: &[String]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for photo in photos {
+        for b in photo.bytes().chain(std::iter::once(0u8)) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
+    format!("{h:016x}")
+}
+
+/// Face similarity in 0..1, the same formula the phone's face library uses
+/// (Euclidean distance, multiplier 25, normalised to the 0.2..0.8 band), so
+/// thresholds mean the same thing on both sides.
+pub fn face_similarity(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = a.iter().zip(b).map(|(x, y)| ((*x - *y) as f64).powi(2)).sum();
+    let dist = (100.0 * 25.0 * sum).round() / 100.0;
+    if dist == 0.0 {
+        return 1.0;
+    }
+    let norm = (1.0 - dist.sqrt() / 100.0 - 0.2) / (0.8 - 0.2);
+    (norm.clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
+fn check_template(t: &[f32], what: &str) -> R<()> {
+    if t.len() < FACE_DIM_MIN || t.len() > FACE_DIM_MAX || t.iter().any(|x| !x.is_finite() || x.abs() > 10.0) {
+        return Err(VeilError::BadInput(format!("{what} is not a face fingerprint")));
+    }
+    Ok(())
+}
+
+fn is_verified(s: &dyn Store, id: &str, p: &Profile) -> R<bool> {
+    Ok(matches!(load::<FaceRecord>(s, "faces", id)?, Some(f) if f.photos_fp == photos_fingerprint(&p.photos)))
+}
+
+fn is_demo(s: &dyn Store, id: &str) -> R<bool> {
+    Ok(list(s, "index", "demo")?.iter().any(|x| x == id))
 }
 
 /// `a`'s private dealbreakers allow `b`. Blank answers pass.
@@ -518,23 +595,28 @@ pub fn save_profile(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
 pub fn my_profile(s: &dyn Store, ctx: &Ctx) -> R<Value> {
     let me = caller_id(ctx)?;
     let profile = load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
-    Ok(json!({ "id": me, "profile": profile, "custom": { "veil_op": "my_profile" } }))
+    let verified = is_verified(s, &me, &profile)?;
+    Ok(json!({ "id": me, "profile": profile, "verified": verified, "custom": { "veil_op": "my_profile" } }))
 }
 
 pub fn feed(s: &dyn Store, ctx: &Ctx) -> R<Value> {
     let me = caller_id(ctx)?;
     let mine = load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    let demo = list(s, "index", "demo")?;
+    let all = list(s, "index", "all")?;
+    // Real people first, then labelled demo profiles.
+    let ordered = all.iter().filter(|id| !demo.contains(id)).chain(all.iter().filter(|id| demo.contains(id)));
     let mut people = Vec::new();
-    for id in list(s, "index", "all")? {
+    for id in ordered {
         if people.len() >= FEED_LIMIT {
             break;
         }
-        if id == me || load::<Edge>(s, "likes", &edge_key(&me, &id))?.is_some() || blocked_either_way(s, &me, &id)? {
+        if *id == me || load::<Edge>(s, "likes", &edge_key(&me, id))?.is_some() || blocked_either_way(s, &me, id)? {
             continue;
         }
-        let Some(theirs) = load::<Profile>(s, "profiles", &id)? else { continue };
+        let Some(theirs) = load::<Profile>(s, "profiles", id)? else { continue };
         if compatible(&mine, &theirs, ctx.now_secs) {
-            people.push(public_view(&id, &theirs, ctx.now_secs));
+            people.push(public_view(s, id, &theirs, ctx.now_secs)?);
         }
     }
     let n = people.len();
@@ -566,6 +648,10 @@ pub fn like(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
         return Ok(json!({ "matched": false, "custom": { "veil_op": "like", "matched": "false" } }));
     }
     set_edge(s, &me, &to, &Edge { kind: EdgeKind::Like, target: Some(target.clone()), at: ctx.now_secs })?;
+    // Demo profiles like everyone back, so the match and chat flow can be tried.
+    if is_demo(s, &to)? && load::<Edge>(s, "likes", &edge_key(&to, &me))?.is_none() {
+        set_edge(s, &to, &me, &Edge { kind: EdgeKind::Like, target: None, at: ctx.now_secs })?;
+    }
 
     let theirs_to_me = load::<Edge>(s, "likes", &edge_key(&to, &me))?;
     let mutual = matches!(&theirs_to_me, Some(e) if e.kind == EdgeKind::Like);
@@ -583,7 +669,7 @@ pub fn like(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
     }
     Ok(json!({
         "matched": true,
-        "match": public_view(&to, &theirs, ctx.now_secs),
+        "match": public_view(s, &to, &theirs, ctx.now_secs)?,
         "custom": { "veil_op": "like", "matched": "true" },
     }))
 }
@@ -610,7 +696,7 @@ pub fn matches(s: &dyn Store, ctx: &Ctx) -> R<Value> {
         let count = load::<u64>(s, "chats", &format!("{pair}|n"))?.unwrap_or(0);
         let last = if count > 0 { load::<Message>(s, "chats", &format!("{pair}|{}", count - 1))? } else { None };
         out.push(json!({
-            "person": public_view(&entry.with, &profile, ctx.now_secs),
+            "person": public_view(s, &entry.with, &profile, ctx.now_secs)?,
             "matched_at": entry.at,
             "their_like": entry.their_like,
             "last_message": last,
@@ -699,12 +785,22 @@ pub fn report(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
 /// Public, aggregate-only numbers for the traction dashboard: how many
 /// profiles exist. No ids, names or anything else about anyone.
 pub fn stats(s: &dyn Store) -> R<Value> {
-    let profiles = list(s, "index", "all")?.len();
-    Ok(json!({ "profiles": profiles, "custom": { "veil_op": "stats" } }))
+    let demo = list(s, "index", "demo")?.len();
+    let profiles = list(s, "index", "all")?.len().saturating_sub(demo);
+    let verified = list(s, "faces", "all")?.len();
+    Ok(json!({ "profiles": profiles, "verified": verified, "demo": demo, "custom": { "veil_op": "stats" } }))
 }
 
 pub fn delete_account(s: &mut dyn Store, ctx: &Ctx) -> R<Value> {
     let me = caller_id(ctx)?;
+    erase(s, &me)?;
+    // Reports this user filed stay, so moderation still works after they leave.
+    Ok(json!({ "deleted": true, "custom": { "veil_op": "delete_account" } }))
+}
+
+/// Remove everything about one id: profile, likes both ways, matches, chats, face.
+fn erase(s: &mut dyn Store, me: &str) -> R<()> {
+    let me = me.to_string();
     for entry in load::<Vec<MatchEntry>>(s, "matches", &me)?.unwrap_or_default() {
         remove_match_entry(s, &entry.with, &me)?;
         delete_chat(s, &me, &entry.with)?;
@@ -722,6 +818,87 @@ pub fn delete_account(s: &mut dyn Store, ctx: &Ctx) -> R<Value> {
     s.delete("edges", format!("in|{me}").as_bytes())?;
     s.delete("profiles", me.as_bytes())?;
     list_remove(s, "index", "all", &me)?;
-    // Reports this user filed stay, so moderation still works after they leave.
-    Ok(json!({ "deleted": true, "custom": { "veil_op": "delete_account" } }))
+    s.delete("faces", me.as_bytes())?;
+    list_remove(s, "faces", "all", &me)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceInput {
+    selfie: Vec<f32>,
+    /// One fingerprint per profile photo, in order; empty where no face was found.
+    photos: Vec<Vec<f32>>,
+    /// The phone's liveness check (head turn, blink, anti-spoofing) passed.
+    live: bool,
+}
+
+pub fn verify_face(s: &mut dyn Store, ctx: &Ctx, input: &[u8]) -> R<Value> {
+    let me = caller_id(ctx)?;
+    let f: FaceInput = parse(input)?;
+    let profile = load::<Profile>(s, "profiles", &me)?.ok_or(VeilError::NoProfile)?;
+    if !f.live {
+        return Err(VeilError::BadInput("the liveness check did not pass; try again in good light".into()));
+    }
+    check_template(&f.selfie, "selfie")?;
+    if f.photos.len() != profile.photos.len() {
+        return Err(VeilError::BadInput("send one fingerprint per profile photo".into()));
+    }
+    let mut best: f64 = 0.0;
+    for t in f.photos.iter().filter(|t| !t.is_empty()) {
+        check_template(t, "photo")?;
+        best = best.max(face_similarity(&f.selfie, t));
+    }
+    if best < PHOTO_MATCH {
+        return Err(VeilError::BadInput("your selfie doesn't match your profile photos. Add a clear photo of your face and try again".into()));
+    }
+    for other in list(s, "faces", "all")? {
+        if other == me {
+            continue;
+        }
+        if let Some(rec) = load::<FaceRecord>(s, "faces", &other)? {
+            if face_similarity(&f.selfie, &rec.template) >= DUPLICATE_MATCH {
+                // Never says which account, so this cannot be used to look people up.
+                return Err(VeilError::BadInput("this face is already verified on another Veil account".into()));
+            }
+        }
+    }
+    let rec = FaceRecord { template: f.selfie, photos_fp: photos_fingerprint(&profile.photos), at: ctx.now_secs };
+    save(s, "faces", &me, &rec)?;
+    list_add(s, "faces", "all", &me)?;
+    Ok(json!({ "verified": true, "custom": { "veil_op": "verify_face" } }))
+}
+
+fn demo_id(i: usize) -> String {
+    format!("de{:038x}", i + 1)
+}
+
+/// Operator only: replace the labelled demo profiles.
+pub fn seed_demo(s: &mut dyn Store, ctx: &Ctx, tenant: &[u8], input: &[u8]) -> R<Value> {
+    if ctx.delegated || ctx.caller.as_deref() != Some(tenant) {
+        return Err(VeilError::NotAllowed);
+    }
+    #[derive(Deserialize)]
+    struct Seed {
+        profiles: Vec<Profile>,
+    }
+    let seed: Seed = parse(input)?;
+    if seed.profiles.len() > MAX_DEMO {
+        return Err(VeilError::BadInput(format!("up to {MAX_DEMO} demo profiles")));
+    }
+    for p in &seed.profiles {
+        validate_profile(p, ctx.now_secs)?;
+    }
+    for id in list(s, "index", "demo")? {
+        erase(s, &id)?;
+    }
+    s.delete("index", b"demo")?;
+    for (i, p) in seed.profiles.iter().enumerate() {
+        let id = demo_id(i);
+        save(s, "profiles", &id, p)?;
+        list_add(s, "index", "all", &id)?;
+        list_add(s, "index", "demo", &id)?;
+    }
+    let n = seed.profiles.len();
+    Ok(json!({ "seeded": n, "custom": { "veil_op": "seed_demo" } }))
 }

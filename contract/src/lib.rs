@@ -103,6 +103,12 @@ mod guest {
         fn stats(_req: GenericInput) -> Result<Vec<u8>, String> {
             finish("stats", logic::stats(&Kv::new()))
         }
+        fn verify_face(req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("verify_face", logic::verify_face(&mut Kv::new(), &ctx(), input(&req)))
+        }
+        fn seed_demo(req: GenericInput) -> Result<Vec<u8>, String> {
+            finish("seed_demo", logic::seed_demo(&mut Kv::new(), &ctx(), &tenant_context::tenant_did(), input(&req)))
+        }
         fn delete_account(_req: GenericInput) -> Result<Vec<u8>, String> {
             finish("delete_account", logic::delete_account(&mut Kv::new(), &ctx()))
         }

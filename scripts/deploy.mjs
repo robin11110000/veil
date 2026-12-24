@@ -12,7 +12,7 @@ import { developer } from "./t3.mjs";
 const TAIL = "veil";
 const VERSION = process.env.VEIL_VERSION || "0.1.0";
 const WASM = new URL("../contract/target/wasm32-wasip2/release/veil_contract.wasm", import.meta.url);
-const MAPS = ["profiles", "index", "likes", "edges", "matches", "chats", "reports"];
+const MAPS = ["profiles", "index", "likes", "edges", "matches", "chats", "reports", "faces"];
 
 const { tenant, tenantId } = await developer();
 const contractName = `z:${tenantId}:${TAIL}`;
