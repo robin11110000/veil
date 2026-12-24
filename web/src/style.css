@@ -55,7 +55,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 @keyframes enter { from { opacity: 0; transform: translateY(8px); } }
 .pad { padding: 8px 18px 28px; }
 
-#tabs { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--tab-h) + var(--safe-b)); padding-bottom: var(--safe-b); display: grid; grid-template-columns: repeat(4, 1fr); background: rgba(255, 255, 255, .92); backdrop-filter: saturate(1.6) blur(18px); -webkit-backdrop-filter: saturate(1.6) blur(18px); border-top: 1px solid rgba(0, 0, 0, .06); z-index: 5; }
+#tabs { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--tab-h) + var(--safe-b)); padding-bottom: var(--safe-b); display: grid; grid-template-columns: repeat(5, 1fr); background: rgba(255, 255, 255, .92); backdrop-filter: saturate(1.6) blur(18px); -webkit-backdrop-filter: saturate(1.6) blur(18px); border-top: 1px solid rgba(0, 0, 0, .06); z-index: 5; }
 #tabs button { position: relative; display: grid; justify-items: center; align-content: center; gap: 4px; color: #a29ba8; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; }
 #tabs svg { width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s var(--spring); }
 #tabs button.on { color: var(--ink); }
@@ -338,3 +338,35 @@ textarea { resize: none; line-height: 1.45; }
 .link-btn:disabled { color: #a39aa8; cursor: default; font-weight: 500; }
 .btn.ghost-light { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.22); display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
 .btn.ghost-light svg { width: 18px; height: 18px; }
+
+/* ---- likes you, roses, rewind, settings ---- */
+#tabs .dot { position: absolute; top: 9px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #fff; }
+.like-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 6px 16px 120px; }
+.like-card { position: relative; border-radius: 18px; overflow: hidden; aspect-ratio: 4 / 5; background: #ddd; text-align: left; box-shadow: 0 6px 20px rgba(0, 0, 0, .08); }
+.like-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.like-card .who { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 12px 12px; background: linear-gradient(transparent, rgba(0, 0, 0, .72)); color: #fff; }
+.like-card .who b { display: flex; align-items: center; gap: 4px; font-size: 16px; }
+.like-card .who b svg { width: 15px; height: 15px; }
+.like-card .who small { display: block; font-size: 12px; opacity: .88; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.like-card.has-rose { box-shadow: 0 0 0 2.5px var(--accent), 0 6px 20px rgba(0, 0, 0, .1); }
+.rose-tag { position: absolute; top: 10px; left: 10px; display: flex; align-items: center; gap: 4px; padding: 4px 9px 4px 6px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 700; }
+.rose-tag svg, .like-from .label svg, .btn.rose svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; }
+.hidden-likes { margin: 8px 16px 0; width: calc(100% - 32px); background: var(--card); border-radius: 14px; }
+.like-from { margin: 4px 0 18px; padding: 14px; border-radius: 20px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.like-from .label { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--accent); margin-bottom: 10px; }
+.liked-what.photo img { width: 46%; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 12px; display: block; }
+.liked-what.prompt { padding: 12px 14px; border-radius: 14px; background: var(--bg); }
+.liked-what .q { font-size: 12.5px; font-weight: 600; color: #8d8492; }
+.liked-what .a { font-family: "Fraunces Variable", serif; font-size: 19px; margin-top: 4px; }
+.their-note { margin-top: 12px; padding: 10px 14px; border-radius: 16px 16px 16px 4px; background: var(--accent); color: #fff; display: inline-block; font-size: 15px; }
+.match-btn { position: fixed; right: max(18px, calc(50% - 222px)); bottom: calc(var(--tab-h) + var(--safe-b) + 18px); width: 62px; height: 62px; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: 0 10px 30px rgba(122, 31, 61, .35); display: grid; place-items: center; z-index: 3; }
+.match-btn svg, .rewind svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; }
+.rewind { position: fixed; left: calc(max(18px, calc(50% - 222px)) + 74px); bottom: calc(var(--tab-h) + var(--safe-b) + 26px); width: 46px; height: 46px; border-radius: 50%; background: #fff; box-shadow: 0 8px 22px rgba(0, 0, 0, .14); display: grid; place-items: center; z-index: 3; color: #c08a2e; }
+.rewind svg { width: 21px; height: 21px; }
+.like-actions { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+.btn.rose { background: #fff; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); display: flex; align-items: center; gap: 6px; padding: 0 18px; }
+.btn.rose:disabled { color: #b9b1be; box-shadow: inset 0 0 0 1.5px #ddd6e0; }
+.switch { width: 44px; height: 26px; border-radius: 99px; background: #ddd6e0; position: relative; flex: none; transition: background .2s; }
+.switch i { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .2s var(--spring); }
+.switch.on { background: var(--accent); }
+.switch.on i { transform: translateX(18px); }

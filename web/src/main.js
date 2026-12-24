@@ -60,7 +60,7 @@ const GROUPS = [
 ];
 const GENDERS = { woman: "Woman", man: "Man", nonbinary: "Nonbinary" };
 
-const state = { profile: null, verified: false, feed: [], matches: [], timer: null, bannerHidden: false };
+const state = { profile: null, verified: false, feed: [], matches: [], timer: null, bannerHidden: false, settings: { paused: false, hidden_words: [], rose_available: true }, likes: null, canRewind: false };
 
 // ================================================================== icons
 
@@ -106,6 +106,9 @@ const P = {
   out: '<path d="M14 4.5h3.5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H14M10 16.5L5.5 12 10 7.5M5.5 12h10"/>',
   trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
   google: '<path d="M20.5 12.2c0-.6 0-1.2-.2-1.8H12v3.4h4.8a4.2 4.2 0 0 1-1.8 2.7v2.2h2.9c1.7-1.6 2.6-3.9 2.6-6.5z"/><path d="M12 21c2.4 0 4.4-.8 5.9-2.2L15 16.6c-.8.6-1.8.9-3 .9-2.3 0-4.3-1.6-5-3.7H4v2.3A9 9 0 0 0 12 21z"/><path d="M7 13.8a5.4 5.4 0 0 1 0-3.5V8H4a9 9 0 0 0 0 8.1z"/><path d="M12 6.6c1.3 0 2.5.5 3.4 1.3l2.6-2.6A9 9 0 0 0 4 8l3 2.3c.7-2.1 2.7-3.7 5-3.7z"/>',
+  rose: '<path d="M12 21v-8M12 16c-2.2 0-3.5-1.2-4-3M12 13c2.6 0 4.5-1.8 4.5-4.6V5.5l-2.3 1.4L12 4 9.8 6.9 7.5 5.5v2.9C7.5 11.2 9.4 13 12 13z"/>',
+  rewind: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/>',
+  pause: '<rect x="6.5" y="5" width="3.5" height="14" rx="1"/><rect x="14" y="5" width="3.5" height="14" rx="1"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
 };
 const I = (name, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24">${P[name] ?? ""}</svg>`;
@@ -188,7 +191,7 @@ tabs.addEventListener("click", (e) => {
 });
 
 function go(where) {
-  ({ discover, matches: matchesScreen, profile: profileScreen, privacy: privacyScreen })[where]?.();
+  ({ discover, likes: likesScreen, matches: matchesScreen, profile: profileScreen, privacy: privacyScreen })[where]?.();
 }
 
 // ================================================================== welcome & sign-in
@@ -209,7 +212,7 @@ function welcome() {
           <p class="lede">A dating app where your likes, your details and your chats are sealed in hardware. Not even we can look.</p>
           <div class="promises">
             ${promise("face", "Real, verified people", "A live face check on your phone. Your face never leaves it.")}
-            ${promise("heart", "Likes stay secret", "Nobody learns you liked them unless it's mutual.")}
+            ${promise("heart", "Likes stay between two people", "Only the person you like sees it. Nobody else, not even us.")}
             ${promise("lock", "You choose what shows", "Religion, politics, plans: sealed unless you share them.")}
           </div>
           <button class="btn light" id="start">Create account</button>
@@ -375,6 +378,23 @@ async function loadMe() {
   const res = await t3.call("my_profile");
   state.profile = res.profile;
   state.verified = !!res.verified;
+  loadSettings();
+}
+
+async function loadSettings() {
+  try {
+    state.settings = await t3.call("my_settings");
+  } catch {}
+  refreshLikesDot();
+}
+
+async function refreshLikesDot() {
+  try {
+    const r = await t3.call("likes_you");
+    state.likes = r;
+    const dot = document.getElementById("likes-dot");
+    if (dot) dot.hidden = !(r.likes?.length);
+  } catch {}
 }
 
 async function afterSignIn() {
@@ -761,8 +781,10 @@ async function discover() {
         <h2>You're all caught up</h2>
         <p class="muted">Veil only shows people you're both open to, who pass each other's private filters. Every new person who joins makes it better.</p>
         <button class="btn ghost slim" id="again" style="margin:14px auto 0">Look again</button>
+        ${state.canRewind ? `<button class="btn clear" id="rewind" style="margin:4px auto 0">${I("rewind")} Undo last skip</button>` : ""}
       </div>`, { tab: "discover", action: filtersBtn });
     $("#prefs", topAction).onclick = preferences;
+    $("#rewind")?.addEventListener("click", rewindLast);
     $("#again").onclick = () => { state.feed = []; discover(); };
     return;
   }
@@ -776,12 +798,14 @@ async function discover() {
       <div class="person-head"><h1>${esc(p.name)}</h1>${p.verified ? BADGE : ""}${p.demo ? '<span class="tag">Demo profile</span>' : ""}</div>
       ${personBlocks(p, true)}
       <div class="below">
-        <p class="fine">Tap ♥ on a photo or answer. They'll only know if they like you back.</p>
+        <p class="fine">Tap ♥ on a photo or answer. Only ${esc(p.name)} will see your like.</p>
         <button class="report-link" id="report">Report or block ${esc(p.name)}</button>
       </div>
     </div>
+    ${state.canRewind ? `<button class="rewind" id="rewind" aria-label="Undo last skip">${I("rewind")}</button>` : ""}
     <button class="skip" id="skip" aria-label="Skip">${I("x")}</button>`, { tab: "discover", action: filtersBtn });
   $("#prefs", topAction).onclick = preferences;
+  $("#rewind")?.addEventListener("click", rewindLast);
   $("#getv")?.addEventListener("click", () => verifyIntro("profile"));
 
   $$(".heart").forEach((h) => (h.onclick = () => likeSheet(p, h.dataset.kind, Number(h.dataset.index))));
@@ -791,6 +815,7 @@ async function discover() {
     try {
       await Promise.all([t3.call("pass", { to: p.id }), new Promise((r) => setTimeout(r, 260))]);
       state.feed.shift();
+      state.canRewind = true;
       discover();
     } catch (err) {
       $("#person")?.classList.remove("leaving");
@@ -799,6 +824,20 @@ async function discover() {
     }
   };
   $("#report").onclick = () => reportSheet(p, () => { state.feed.shift(); discover(); });
+}
+
+async function rewindLast(e) {
+  e.currentTarget.disabled = true;
+  try {
+    const r = await t3.call("rewind");
+    state.canRewind = false;
+    if (r.person) state.feed.unshift(r.person);
+    discover();
+  } catch (err) {
+    state.canRewind = false;
+    toast(err.message, "bad");
+    discover();
+  }
 }
 
 /** A Hinge-style vertical profile: photos interleaved with details, bio and prompts. */
@@ -837,20 +876,26 @@ function likeSheet(p, kind, index) {
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px"><h2 style="margin:0">${esc(p.name)}</h2>${p.verified ? BADGE : ""}</div>
     ${preview}
     <textarea id="note" rows="2" maxlength="200" placeholder="Add a comment to stand out"></textarea>
-    <p class="fine" style="text-align:left;margin:10px 2px 14px">Sealed. ${esc(p.name)} only sees your like if they like you back.</p>
-    <button class="btn accent" id="send">${I("heart")} Send like</button>`,
+    <p class="fine" style="text-align:left;margin:10px 2px 14px">${esc(p.name)} sees it in their Likes. Nobody else ever does.</p>
+    <div class="like-actions">
+      <button class="btn rose" id="rose" ${state.settings.rose_available ? "" : "disabled"} aria-label="Send a rose">${I("rose")}<span>${state.settings.rose_available ? "Rose" : "Rose used"}</span></button>
+      <button class="btn accent" id="send">${I("heart")} Send like</button>
+    </div>
+    <p class="fine" style="margin-top:8px">A rose puts you first in their Likes. You get one a day.</p>`,
     (el, close) => {
-      $("#send", el).onclick = async (e) => {
-        busy(e.currentTarget, true, "Sending…");
+      const send = async (e, rose) => {
+        busy(e.currentTarget, true, rose ? "Sending your rose…" : "Sending…");
         try {
-          const res = await t3.call("like", { to: p.id, target: { kind, index, note: $("#note", el).value.trim() } });
+          const res = await t3.call("like", { to: p.id, rose, target: { kind, index, note: $("#note", el).value.trim() } });
+          if (rose) state.settings.rose_available = false;
           close();
           state.feed.shift();
+          state.canRewind = false;
           if (res.matched) {
             state.matches = [];
             celebrate(p);
           } else {
-            toast("Like sent. Sealed until it's mutual.");
+            toast(rose ? "Rose sent. You'll be first in their Likes." : "Like sent.");
             discover();
           }
         } catch (err) {
@@ -858,6 +903,8 @@ function likeSheet(p, kind, index) {
           toast(err.message, "bad");
         }
       };
+      $("#send", el).onclick = (e) => send(e, false);
+      $("#rose", el).onclick = (e) => send(e, true);
     });
 }
 
@@ -973,6 +1020,85 @@ function preferences() {
 }
 
 // ================================================================== matches & chat
+
+// ================================================================== likes you
+
+function whatTheyLiked(l) {
+  const me = state.profile;
+  if (!l || !me) return "";
+  if (l.kind === "photo" && me.photos[l.index]) return `<div class="liked-what photo"><img src="${me.photos[l.index]}" alt="Your photo"/></div>`;
+  const q = me.prompts[l.index];
+  return q ? `<div class="liked-what prompt"><div class="q">${esc(q.question)}</div><div class="a">${esc(q.answer)}</div></div>` : "";
+}
+
+async function likesScreen() {
+  screen(loadingHtml(), { tab: "likes" });
+  let r;
+  try {
+    r = await t3.call("likes_you");
+    state.likes = r;
+    const dot = document.getElementById("likes-dot");
+    if (dot) dot.hidden = !(r.likes?.length);
+  } catch (err) {
+    if (isProfileMissing(err)) return wizard();
+    return screen(`<div class="empty"><p>${esc(err.message)}</p></div>`, { tab: "likes" });
+  }
+  const likes = r.likes ?? [];
+  const hidden = r.hidden ?? [];
+  const card = (x, k, list) => `<button class="like-card${x.rose ? " has-rose" : ""}" data-list="${list}" data-k="${k}">
+      <img src="${x.person.photos[0]}" alt=""/>
+      ${x.rose ? `<span class="rose-tag">${I("rose")} Rose</span>` : ""}
+      <span class="who"><b>${esc(x.person.name)}${x.person.verified ? BADGE : ""}</b>${x.liked?.note ? `<small>“${esc(x.liked.note)}”</small>` : `<small>Liked your ${x.liked?.kind === "prompt" ? "answer" : "photo"}</small>`}</span>
+    </button>`;
+  screen(`
+    <div class="pad" style="padding-bottom:4px"><h1>Likes you</h1>
+      <p class="muted small">${likes.length ? `${likes.length} ${likes.length === 1 ? "person likes" : "people like"} you. Only you can see this.` : ""}</p></div>
+    ${likes.length ? `<div class="like-grid">${likes.map((x, k) => card(x, k, "likes")).join("")}</div>` : `
+      <div class="empty" style="padding-top:20px"><div class="art">${I("heart")}</div><h2>No likes yet</h2>
+      <p class="muted">When someone likes a photo or answer of yours, they'll show up here with what they liked. A complete profile with three prompts gets far more likes.</p></div>`}
+    ${hidden.length ? `<button class="section-row hidden-likes" id="show-hidden">${I("eye")}<span class="grow">Hidden by your words</span><small>${hidden.length}</small>${I("chev", "i chev")}</button>
+      <div class="like-grid" id="hidden-grid" hidden>${hidden.map((x, k) => card(x, k, "hidden")).join("")}</div>` : ""}`, { tab: "likes" });
+  $$(".like-card").forEach((b) => (b.onclick = () => likeDetail((b.dataset.list === "hidden" ? hidden : likes)[Number(b.dataset.k)])));
+  $("#show-hidden")?.addEventListener("click", () => { const g = $("#hidden-grid"); g.hidden = !g.hidden; });
+}
+
+function likeDetail(x) {
+  const p = x.person;
+  const l = x.liked;
+  const said = l ? `${esc(p.name)} ${x.rose ? "sent you a rose for" : "liked"} your ${l.kind === "photo" ? "photo" : "answer"}` : `${esc(p.name)} liked you`;
+  screen(`
+    <div class="person" id="person">
+      <div class="like-from">
+        <span class="label">${x.rose ? I("rose") : I("heart")} ${said}</span>
+        ${whatTheyLiked(l)}
+        ${l?.note ? `<div class="their-note">“${esc(l.note)}”</div>` : ""}
+      </div>
+      <div class="person-head"><h1>${esc(p.name)}</h1>${p.verified ? BADGE : ""}</div>
+      ${personBlocks(p, false)}
+      <div class="below"><button class="report-link" id="report">Report or block ${esc(p.name)}</button></div>
+    </div>
+    <button class="skip" id="remove" aria-label="Remove">${I("x")}</button>
+    <button class="match-btn" id="match" aria-label="Match">${I("heart")}</button>`, { tab: "likes", title: "Likes you" });
+  $("#remove").onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      await t3.call("pass", { to: p.id });
+      toast(`Removed. ${p.name} won't be told.`);
+      likesScreen();
+    } catch (err) { e.currentTarget.disabled = false; toast(err.message, "bad"); }
+  };
+  $("#match").onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const res = await t3.call("like", { to: p.id });
+      state.matches = [];
+      state.feed = state.feed.filter((f) => f.id !== p.id);
+      if (res.matched) celebrate(p);
+      else likesScreen();
+    } catch (err) { e.currentTarget.disabled = false; toast(err.message, "bad"); }
+  };
+  $("#report").onclick = () => reportSheet(p, likesScreen);
+}
 
 async function matchesScreen() {
   screen(loadingHtml(), { tab: "matches" });
@@ -1137,6 +1263,11 @@ function profileScreen(view = "edit") {
           ${row("sliders", "Filters & dealbreakers", dbCount ? `${dbCount} active` : "None", 'id="filters"')}
           ${row("face", "Verification", state.verified ? "Verified" : "Not yet", 'id="verif"')}
         </div>
+        <div class="section-title">Settings</div>
+        <div class="section">
+          <button class="section-row" id="pause">${I("pause")}<span class="grow">Pause my profile</span><span class="switch ${state.settings.paused ? "on" : ""}"><i></i></span></button>
+          ${row("eye", "Hidden words", state.settings.hidden_words?.length ? `${state.settings.hidden_words.length} words` : "None", 'id="hw"')}
+        </div>
         <div class="section-title">Basics</div>
         <div class="section">
           ${row("user", "Name", esc(p.name), 'data-edit="name"')}
@@ -1148,10 +1279,43 @@ function profileScreen(view = "edit") {
       </div>`, { tab: "profile" });
     $$("[data-edit]").forEach((b) => (b.onclick = () => wizard(b.dataset.edit)));
     $("#filters").onclick = preferences;
+    $("#pause").onclick = togglePause;
+    $("#hw").onclick = hiddenWordsSheet;
     $("#verif").onclick = () => (state.verified ? toast("You're verified. The badge lapses if you change your photos.", "good") : verifyIntro("profile"));
     $("#getv")?.addEventListener("click", () => verifyIntro("profile"));
   }
   $$("[data-view]").forEach((b) => (b.onclick = () => profileScreen(b.dataset.view)));
+}
+
+async function togglePause(e) {
+  const next = !state.settings.paused;
+  e.currentTarget.disabled = true;
+  try {
+    await t3.call("save_settings", { paused: next });
+    state.settings.paused = next;
+    toast(next ? "Paused. You're hidden from Discover. Your matches and chats stay." : "You're back in Discover.", "good");
+  } catch (err) { toast(err.message, "bad"); }
+  profileScreen();
+}
+
+function hiddenWordsSheet() {
+  sheet(`
+    <h2>Hidden words</h2>
+    <p class="muted small">Likes whose comment contains any of these words go to a separate folder, so you don't have to see them. The list is sealed: nobody else knows it.</p>
+    <textarea id="words" rows="4" maxlength="1500" placeholder="One word or phrase per line">${esc((state.settings.hidden_words ?? []).join("\n"))}</textarea>
+    <button class="btn primary" id="save" style="margin-top:12px">Save</button>`, (el, close) => {
+    $("#save", el).onclick = async (e) => {
+      const words = $("#words", el).value.split(/[\n,]/).map((w) => w.trim()).filter(Boolean);
+      busy(e.currentTarget, true, "Saving…");
+      try {
+        await t3.call("save_settings", { hidden_words: words });
+        state.settings.hidden_words = [...new Set(words.map((w) => w.toLowerCase()))];
+        close();
+        toast("Hidden words saved.", "good");
+        profileScreen();
+      } catch (err) { busy(e.currentTarget, false); toast(err.message, "bad"); }
+    };
+  });
 }
 
 // ================================================================== vault
@@ -1184,7 +1348,7 @@ async function privacyScreen() {
       <div class="section">
         ${fact("shown", "eye", "Shown to people", "Name, age, city, photos, prompts, bio, your verified badge, and only the details you set to Shown.")}
         ${fact("sealed", "lock", "Sealed, used only for matching", "Birthday, who you're open to, age range, hidden details, filters and dealbreakers, your face fingerprint.")}
-        ${fact("sealed", "heart", "Never revealed", "Who you liked (unless mutual), who you skipped, blocked or reported.")}
+        ${fact("sealed", "heart", "Never revealed", "Who you skipped, blocked or reported, and your hidden words. A like is seen only by the person you liked.")}
         ${fact("never", "shield", "Never collected", "GPS, contacts, ad ID, device fingerprint, photo metadata, camera images, ID documents. No analytics or ad SDKs.")}
       </div>
       <div class="section-title">Your session</div>

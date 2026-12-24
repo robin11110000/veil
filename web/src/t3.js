@@ -200,7 +200,10 @@ function cleanError(e) {
   ];
   for (const k of known) {
     const i = msg.indexOf(k);
-    if (i >= 0) return msg.slice(i).replace(/["}\]]+$/, "");
+    if (i >= 0) {
+      const out = msg.slice(i).replace(/\s*\[[0-9a-f-]{36}\]/, "").replace(/["}\]]+$/, "").replace(/^invalid input: /, "");
+      return out.charAt(0).toUpperCase() + out.slice(1) + (/[.!?]$/.test(out) ? "" : ".");
+    }
   }
   if (/insufficient|balance|credit|fund/i.test(msg)) return "OUT_OF_CREDITS";
   return msg;
