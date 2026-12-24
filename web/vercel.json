@@ -18,7 +18,7 @@
         },
         {
           "key": "Permissions-Policy",
-          "value": "geolocation=(), camera=(), microphone=(), interest-cohort=()"
+          "value": "geolocation=(), camera=(self), microphone=(), interest-cohort=()"
         }
       ]
     }
