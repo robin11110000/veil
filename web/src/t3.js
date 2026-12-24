@@ -34,6 +34,7 @@ let did = null;
 const MOCK = import.meta.env.DEV && new URLSearchParams(location.search).has("mock");
 const mock = MOCK ? await import("./mock.js") : null;
 
+export const isMock = () => !!MOCK;
 export const configured = () => MOCK || /^z:[0-9a-f]+:veil$/i.test(CONTRACT);
 export const myDid = () => did;
 

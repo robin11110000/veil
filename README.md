@@ -41,6 +41,9 @@ https://veil-tan-sigma.vercel.app on your phone.
   photos, up to 3 prompts, optional details.
 - **Details you control:** height, work, school, hometown, what you're looking for, religion, politics,
   drinking, smoking, children, family plans. Each is **hidden by default**; tap *Show* to put it on your profile.
+- **Verified badge:** a live face check (turn, blink, anti-spoofing) on your phone. Only face fingerprints reach the
+  enclave, which matches them to your photos and blocks the same face from verifying a second account. The camera
+  picture is never uploaded.
 - **Discover:** one person at a time, photos interleaved with prompt answers. Tap ♥ on the exact photo or
   answer you like and add a comment, or tap ✕ to skip.
 - **Private filters:** age, who you're open to, and dealbreakers on any detail, matched inside the enclave.

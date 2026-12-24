@@ -28,7 +28,8 @@ No Hinge code, text or assets are used in Veil.
 | In Hinge's Android build | Veil |
 |---|---|
 | Each `Photo` carries `pHash`, `boundingBox`, `location`, `selfieVerified`; Cloudinary uploads keep `original_filename`, `phash`, `thumbnail_phash` | Photos are redrawn on the phone and re-encoded, which drops EXIF (GPS, camera, timestamps). Only pixels are stored, inside the enclave, not on a CDN |
-| FaceTec: video-selfie liveness, government ID scan (front and back), ePassport NFC chip read | No biometrics and no ID documents. Age is self-declared (18+ enforced by the contract) |
+| FaceTec: video-selfie liveness, government ID scan (front and back), ePassport NFC chip read, run by a third-party vendor | **Selfie verification, done privately.** A live check (hold, turn your head both ways, blink, plus two anti-spoofing models) runs on the phone with models served from Veil itself. The camera picture never leaves the phone. Only face fingerprints (numbers) go to the enclave, which checks the selfie matches your profile photos and that the same face isn't verified on another account, then awards the badge. Fingerprints are never returned to anyone. No ID documents |
+| Verification badge persists regardless of later photo changes | The badge is tied to the exact photos it was checked against and lapses if they change |
 
 ## Tracking and sharing
 
